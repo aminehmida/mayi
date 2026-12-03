@@ -312,7 +312,11 @@ class MayiController(
         get() = state.secrets.isEmpty() && state.machines.none { !it.revoked } &&
             state.devices.none { !it.thisDevice && !it.removed }
 
-    fun revokeMachine(id: String): String? = attempt { it.revokeMachine(id) }
+    /**
+     * Stops accepting requests from a machine. Returns the names of the
+     * secrets it was given, which it may still know: to rotate.
+     */
+    fun revokeMachine(id: String): Result<List<String>> = result { it.revokeMachine(id) }
 
     /**
      * Adds the device that shows [code], the code a new device shows while it

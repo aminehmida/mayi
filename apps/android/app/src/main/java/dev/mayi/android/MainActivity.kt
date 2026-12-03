@@ -1899,7 +1899,9 @@ private fun Devices(
     val activity = LocalContext.current as? Activity
     var pairing by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<DeviceInfo?>(null) }
-    var advice by remember { mutableStateOf<String?>(null) }
+    var revoking by remember { mutableStateOf<MachineRecord?>(null) }
+    /** What was done ("Removed", "Revoked"), and the secrets to rotate because of it. */
+    var advice by remember { mutableStateOf<Pair<String, String>?>(null) }
     var recoveryKey by remember { mutableStateOf<String?>(null) }
     val hasRecoveryKey = state.devices.any { it.recovery && !it.removed }
     var confirmReplaceKey by remember { mutableStateOf(false) }
@@ -2085,10 +2087,7 @@ private fun Devices(
                     if (machine.revoked) {
                         Text("Revoked", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
                     } else {
-                        TextButton(onClick = {
-                            controller.revokeMachine(machine.id)
-                            Thread { controller.sync() }.start()
-                        }) { Text("Revoke", color = scheme.error) }
+                        TextButton(onClick = { revoking = machine }) { Text("Revoke", color = scheme.error) }
                     }
                 },
             )
@@ -2112,7 +2111,7 @@ private fun Devices(
                 TextButton(onClick = {
                     removing = null
                     controller.removeDevice(device.id)
-                        .onSuccess { advice = rotationAdvice(it, "${device.name} could read") }
+                        .onSuccess { advice = "Removed" to rotationAdvice(it, "${device.name} could read") }
                         .onFailure { error = it.message }
                     Thread { controller.sync() }.start()
                 }) { Text("Remove", color = scheme.error) }
@@ -2120,11 +2119,28 @@ private fun Devices(
             dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
         )
     }
-    advice?.let {
+    revoking?.let { machine ->
+        AlertDialog(
+            onDismissRequest = { revoking = null },
+            title = { Text("Revoke ${machine.name}?") },
+            text = { Text("It can no longer ask this vault for secrets. It keeps any it was already given, so Mayi lists the secrets to rotate.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    revoking = null
+                    controller.revokeMachine(machine.id)
+                        .onSuccess { advice = "Revoked" to rotationAdvice(it, "Mayi released to ${machine.name}") }
+                        .onFailure { error = it.message }
+                    Thread { controller.sync() }.start()
+                }) { Text("Revoke", color = scheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { revoking = null }) { Text("Cancel") } },
+        )
+    }
+    advice?.let { (title, text) ->
         AlertDialog(
             onDismissRequest = { advice = null },
-            title = { Text("Removed") },
-            text = { Text(it) },
+            title = { Text(title) },
+            text = { Text(text) },
             confirmButton = { TextButton(onClick = { advice = null }) { Text("OK") } },
         )
     }

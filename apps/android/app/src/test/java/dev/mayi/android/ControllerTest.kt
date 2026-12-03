@@ -134,7 +134,11 @@ class ControllerTest {
         assertEquals(75, ignored.status)
         eventually("the prompt to be withdrawn") { controller.state.pending.isEmpty() }
 
-        assertNull(controller.revokeMachine(controller.state.machines[0].id))
+        // Revoking lists the secrets it was given, to rotate, and flags them.
+        assertEquals(listOf("L1", "L3", "L4"), controller.revokeMachine(controller.state.machines[0].id).getOrThrow())
+        val note = controller.state.secrets.first { it.name == "L3" }.rotate.single()
+        assertEquals("vm" to "revoked", note.who to note.why)
+        assertTrue("never given", controller.state.secrets.first { it.name == "L2" }.rotate.isEmpty())
         assertFalse(mayi("list").status == 0)
     }
 
