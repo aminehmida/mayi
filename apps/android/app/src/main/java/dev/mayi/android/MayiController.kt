@@ -36,14 +36,31 @@ class MayiController(
      * usually gives up first, which takes the prompt down.
      */
     private val approvalTimeoutMs: Long = 3_600_000,
-    /** How long a notice stays visible after its command ended. */
-    private val noticeLingerMs: Long = 4_000,
+    /**
+     * How many notices of ended commands stay listed until dismissed. Only
+     * the newest: an agent may use a level 2 secret many times while the
+     * phone is in a pocket, and Activity keeps every use anyway.
+     */
+    private val endedNoticesKept: Int = 10,
     /** Whether the owner is using the phone right now. */
     private val userActive: () -> Boolean = { false },
     /** A machine just connected. */
     private val onIncoming: () -> Unit = {},
 ) : UiDelegate {
-    data class ActiveNotice(val notice: NoticeInfo, val ended: Boolean = false, val stopped: Boolean = false)
+    /**
+     * Secrets released without asking (level 2), with a Stop while the
+     * command runs. Once it ended or was stopped, it stays until dismissed.
+     */
+    data class ActiveNotice(
+        val notice: NoticeInfo,
+        val ended: Boolean = false,
+        val stopped: Boolean = false,
+        /** How the command exited, once it ended, if the requester said. */
+        val exitCode: Int? = null,
+    ) {
+        /** Nothing left to stop: only Dismiss. */
+        val done: Boolean get() = ended || stopped
+    }
 
     data class State(
         val pending: List<PromptInfo> = emptyList(),
@@ -121,12 +138,20 @@ class MayiController(
     }
 
     override fun notify(notice: NoticeInfo) {
-        update { it.copy(notices = it.notices + ActiveNotice(notice)) }
+        // Newest first, so a command that may still need stopping is on top.
+        update { it.copy(notices = kept(listOf(ActiveNotice(notice)) + it.notices)) }
     }
 
     override fun finished(runId: ULong, exitCode: Int?) {
-        update { s -> s.copy(notices = s.notices.map { if (it.notice.runId == runId) it.copy(ended = true) else it }) }
-        timer.schedule({ dismiss(runId) }, noticeLingerMs, TimeUnit.MILLISECONDS)
+        update { s ->
+            s.copy(notices = kept(s.notices.map { if (it.notice.runId == runId) it.copy(ended = true, exitCode = exitCode) else it }))
+        }
+    }
+
+    /** Drops the oldest ended notices past [endedNoticesKept]; a running command's is never dropped. */
+    private fun kept(notices: List<ActiveNotice>): List<ActiveNotice> {
+        var done = 0
+        return notices.filter { !it.done || ++done <= endedNoticesKept }
     }
 
     override fun paired(name: String, id: String) {
@@ -220,11 +245,14 @@ class MayiController(
         runCatching { checkNotNull(device) { "the vault is not open" }.revealSecret(name, "Show $name") }
             .also { refresh() }
 
-    /** Kills the command of a released run and revokes its session. */
-    fun stop(runId: ULong) {
-        if (device?.stop(runId) == true) {
-            update { s -> s.copy(notices = s.notices.map { if (it.notice.runId == runId) it.copy(stopped = true) else it }) }
-        }
+    /**
+     * Kills the command of a released run and revokes its session. Returns
+     * false, and marks nothing, if the run is unknown or already finished.
+     */
+    fun stop(runId: ULong): Boolean {
+        if (device?.stop(runId) != true) return false
+        update { s -> s.copy(notices = kept(s.notices.map { if (it.notice.runId == runId) it.copy(stopped = true) else it })) }
+        return true
     }
 
     fun dismiss(runId: ULong) {

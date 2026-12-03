@@ -5,6 +5,8 @@ import dev.mayi.ffi.ApprovalChoice
 import dev.mayi.ffi.KeyException
 import dev.mayi.ffi.JoinInvitation
 import dev.mayi.ffi.KeyStore
+import dev.mayi.ffi.NoticeInfo
+import dev.mayi.ffi.RequestInfo
 import dev.mayi.ffi.joinVault
 import java.io.File
 import java.nio.file.Files
@@ -73,7 +75,7 @@ class ControllerTest {
     }
 
     private fun phone(keys: TestKeys, name: String = "phone"): Pair<MayiController, UShort> {
-        val controller = MayiController(noticeLingerMs = 200)
+        val controller = MayiController()
         controller.open(File(dir, "$name.db").path, name, keys)
         return controller to controller.listen(0u, listOf("127.0.0.1"))
     }
@@ -104,7 +106,9 @@ class ControllerTest {
         // Level 1 from another machine is raised to a notice.
         val one = mayi("run", "-s", "L1", "-r", "kotlin", "--", "sh", "-c", "echo \$L1")
         assertEquals("[masked]\n", one.out)
-        eventually("the notice to clear") { controller.state.notices.isEmpty() }
+        eventually("the notice to end") { controller.state.notices.singleOrNull()?.ended == true }
+        assertEquals(listOf("L1"), controller.state.notices.single().notice.secrets)
+        controller.dismiss(controller.state.notices.single().notice.runId)
         eventually("the request to be logged") {
             controller.state.log.any { it.event == "request" && it.remote && it.requester.startsWith("vm (") }
         }
@@ -140,6 +144,82 @@ class ControllerTest {
         assertEquals("vm" to "revoked", note.who to note.why)
         assertTrue("never given", controller.state.secrets.first { it.name == "L2" }.rotate.isEmpty())
         assertFalse(mayi("list").status == 0)
+    }
+
+    @Test
+    fun aNoticeStaysUntilDismissedAndItsStopStopsTheCommand() {
+        val (phone, _) = phone(TestKeys())
+        assertNull(phone.saveSecret("L2", 2u, mapOf("value" to "two"), emptyList(), 600u))
+        val token = phone.device!!.startPairing(listOf("127.0.0.1"), 60u, everything)
+        mayi("pair", token, "--name", "vm")
+
+        // A short command: its notice says how it ended, and stays until dismissed.
+        assertEquals(3, mayi("run", "-s", "L2", "-r", "kotlin", "--", "sh", "-c", "exit 3").status)
+        eventually("the notice to end") { phone.state.notices.singleOrNull()?.ended == true }
+        val ended = phone.state.notices.single()
+        assertEquals(listOf("L2"), ended.notice.secrets)
+        assertEquals(3, ended.exitCode)
+        assertTrue(ended.done)
+        assertFalse(ended.stopped)
+        Thread.sleep(500)
+        assertEquals("still listed", listOf(ended), phone.state.notices)
+        // Too late to stop: nothing is marked stopped.
+        assertFalse(phone.stop(ended.notice.runId))
+        assertFalse(phone.state.notices.single().stopped)
+        phone.dismiss(ended.notice.runId)
+        assertTrue(phone.state.notices.isEmpty())
+
+        // A long command, stopped from its notice.
+        var stopped: Result? = null
+        val runner = Thread { stopped = mayi("run", "-s", "L2", "-r", "kotlin", "--", "sleep", "20") }.apply { start() }
+        eventually("a running command's notice") { phone.state.notices.size == 1 }
+        val live = phone.state.notices.single()
+        assertFalse(live.done)
+        assertTrue(phone.stop(live.notice.runId))
+        assertTrue(phone.state.notices.single().stopped)
+        runner.join(10_000)
+        assertFalse("killed well before its 20 seconds", runner.isAlive)
+        val killed = checkNotNull(stopped)
+        assertEquals(143, killed.status)
+        assertTrue(killed.err, killed.err.contains("stopped by the user"))
+        eventually("the stopped command to end") { phone.state.notices.single().ended }
+        assertTrue(phone.state.notices.single().stopped)
+        assertTrue(phone.state.log.any { it.event == "stop" })
+        assertFalse("stopped once only", phone.stop(live.notice.runId))
+        phone.dismiss(live.notice.runId)
+        assertTrue(phone.state.notices.isEmpty())
+    }
+
+    @Test
+    fun endedNoticesAreKeptNewestFirstUpToALimit() {
+        val controller = MayiController(endedNoticesKept = 2)
+        fun notice(id: Int) = NoticeInfo(
+            id.toULong(),
+            RequestInfo("gh pr list", null, emptyList(), "/", "kotlin", "agent", "s", "vm", "vm (abcd)", true),
+            listOf("GH_TOKEN"),
+        )
+        fun listed() = controller.state.notices.map { it.notice.runId.toInt() }
+        for (id in 1..4) controller.notify(notice(id))
+        assertEquals("newest first", listOf(4, 3, 2, 1), listed())
+
+        controller.finished(1u, 0)
+        controller.finished(2u, null)
+        assertEquals(listOf(4, 3, 2, 1), listed())
+        assertEquals(null, controller.state.notices.first { it.notice.runId == 2uL }.exitCode)
+        // A third ended notice drops the oldest ended one; running ones stay.
+        controller.finished(3u, 1)
+        assertEquals(listOf(4, 3, 2), listed())
+        assertEquals(1, controller.state.notices.first { it.notice.runId == 3uL }.exitCode)
+        controller.notify(notice(5))
+        assertEquals(listOf(5, 4, 3, 2), listed())
+
+        // Without the vault nothing can be stopped, and nothing says it was.
+        assertFalse(controller.stop(4u))
+        assertFalse(controller.state.notices.first { it.notice.runId == 4uL }.done)
+
+        controller.dismiss(3u)
+        controller.dismiss(42u)
+        assertEquals(listOf(5, 4, 2), listed())
     }
 
     @Test
