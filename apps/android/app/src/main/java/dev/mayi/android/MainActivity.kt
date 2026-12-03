@@ -1842,11 +1842,24 @@ private fun PairingInvitation(
     }
 }
 
-/** The recovery key, shown once. */
+/**
+ * The recovery key, shown once. Only "I have saved it" closes it: not a
+ * swipe, the back button or a tap outside, which would lose the key.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RecoveryKey(key: String, onClose: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = {}, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    val context = LocalContext.current
+    ModalBottomSheet(
+        onDismissRequest = {},
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true, confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden },
+        ),
+        sheetGesturesEnabled = false,
+        properties = androidx.compose.material3.ModalBottomSheetProperties(
+            shouldDismissOnBackPress = false, shouldDismissOnClickOutside = false,
+        ),
+    ) {
         Column(
             Modifier.padding(horizontal = 24.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -1856,9 +1869,14 @@ private fun RecoveryKey(key: String, onClose: () -> Unit) {
                 "Write it down or print it, and keep it somewhere offline. It is not stored, and it is not shown again.",
                 style = MaterialTheme.typography.bodyMedium,
             )
-            CodeToPass(key, "Mayi recovery key", qr = false)
+            CodeWell(key, maxLines = 4)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Copied as a secret's value is: kept out of the clipboard preview, and cleared after a minute.
+                OutlinedButton(onClick = { copySecret(context, key) }) { Text("Copy") }
+                OutlinedButton(onClick = { shareText(context, key) }) { Text("Share") }
+            }
             Text(
-                "With this key and a copy of the vault file, anyone can read every secret. It restores a Mac whose keys were lost. Making a new key replaces this one.",
+                "With this key and a copy of the vault file, anyone can read every secret. It restores a Mac whose keys were lost. Making a new key replaces this one. A copy is cleared from the clipboard after a minute.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Row {
