@@ -11,6 +11,7 @@ mod mask;
 mod program;
 mod reach;
 mod session;
+mod stop;
 
 use std::io::{self, IsTerminal, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -53,7 +54,12 @@ Exit codes:
     127  The program was not found, or could not be started.
   Other `mayi:` lines are not failures. `mayi: asked …`, `mayi: also asked …` and `mayi: waiting for
   your devices …` report progress. `mayi: the command was stopped by the user` comes after a command
-  that ran until the user pressed Stop; the code is the command's own (usually 143).";
+  that ran until the user pressed Stop; the code is the command's own (usually 143).
+  Interrupted (SIGINT, SIGTERM, SIGHUP) while the command runs, mayi passes the signal on (at a
+  terminal, Ctrl-C and hangups reach the command directly), waits for it and exits with its code
+  (143 if SIGTERM ended it). A command still running 10s after a signal mayi passed on or Stop, or
+  at a second one, is killed (137). Interrupted before, mayi ends at once and the request is
+  withdrawn.";
 
 /// For `mayi fill --help`.
 const FILL_EXIT_CODES: &str = "\
@@ -407,10 +413,14 @@ fn run(
     if own_group {
         child_cmd.process_group(0);
     }
-    let mut child = child_cmd
-        .spawn()
-        .map_err(|e| (127, format!("cannot run {}: {e}", command[0])))?;
-    let pid = child.id() as libc::pid_t;
+    stop::die_with_mayi(&mut child_cmd);
+    let cannot_run = |e: io::Error| (127, format!("cannot run {}: {e}", command[0]));
+    // From here SIGINT, SIGTERM and SIGHUP stop the command, as Stop does,
+    // rather than end mayi and leave the command running with the secret.
+    let mut stopper = stop::Stopper::catch().map_err(cannot_run)?;
+    let on_stop = stopper.on_stop().map_err(cannot_run)?;
+    let mut child = child_cmd.spawn().map_err(cannot_run)?;
+    stopper.watch(child.id() as libc::pid_t, own_group);
 
     let values = || env.values().map(String::as_str);
     let out = thread::spawn({
@@ -430,17 +440,18 @@ fn run(
             for msg in replies {
                 if matches!(msg, ServerMsg::Stop) {
                     stopped.store(true, Ordering::SeqCst);
-                    // SAFETY: plain syscall; a negative pid addresses the group
-                    // created above.
-                    unsafe { libc::kill(if own_group { -pid } else { pid }, libc::SIGTERM) };
+                    on_stop();
                 }
             }
         }
     });
 
-    let status = child.wait().map_err(|e| (1, format!("waiting for the command failed: {e}")))?;
+    stopper.ended();
     let _ = out.join();
     let _ = err.join();
+    stopper.done();
+    let status = child.wait().map_err(|e| (1, format!("waiting for the command failed: {e}")))?;
+    drop(stopper);
     let code = status.code().or_else(|| status.signal().map(|s| 128 + s));
     let _ = write_frame(&mut writer, &ClientMsg::Done { exit: code });
     if stopped.load(Ordering::SeqCst) {
