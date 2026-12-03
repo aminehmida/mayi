@@ -39,8 +39,17 @@ import java.util.concurrent.TimeUnit
 
 private const val CHANNEL_SERVICE = "service"
 private const val CHANNEL_REQUESTS = "requests"
+private const val CHANNEL_NOTICES = "notices"
 private const val NOTE_SERVICE = 1
 private const val NOTE_ATTENTION = 2
+/** A level 2 notice's notification: this id, tagged with its run. */
+private const val NOTE_NOTICE = 3
+private const val ACTION_STOP = "dev.mayi.android.STOP"
+private const val ACTION_NOTICE_CLEARED = "dev.mayi.android.NOTICE_CLEARED"
+private const val EXTRA_RUN = "run"
+private const val EXTRA_NOTICE_TITLE = "notice.title"
+private const val EXTRA_NOTICE_COMMAND = "notice.command"
+private const val EXTRA_NOTICE_FROM = "notice.from"
 /** The logo's blue, for the notification icon where Android shows it in colour. */
 private const val LOGO_BLUE = 0xFF1F4FD8.toInt()
 /** An intent extra: open on the Requests tab. */
@@ -190,6 +199,8 @@ class MayiApp : Application() {
             NotificationChannel(CHANNEL_SERVICE, "Vault availability", NotificationManager.IMPORTANCE_MIN))
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_REQUESTS, "Requests needing you", NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_NOTICES, "Secrets used without asking", NotificationManager.IMPORTANCE_DEFAULT))
         controller.observe { state ->
             if (state.pending.isNotEmpty() && foreground == null) {
                 alert("An agent is waiting for your approval")
@@ -198,6 +209,7 @@ class MayiApp : Application() {
             } else if (state.pending.isEmpty() && state.signIns.isEmpty()) {
                 manager.cancel(NOTE_ATTENTION)
             }
+            showNotices(state.notices)
         }
         // The service is not started here: the process may be starting in the
         // background, where Android refuses a foreground service. It is started
@@ -410,6 +422,118 @@ class MayiApp : Application() {
         getSystemService(NotificationManager::class.java).notify(NOTE_ATTENTION, notification)
     }
 
+    /** What each notice's notification shows, by run: null while it runs. Only [showNotices] uses it. */
+    private val noticesShown = HashMap<ULong, String?>()
+
+    /** Notices swiped away while their command ran: not shown again when it ends. */
+    private val noticesCleared: MutableSet<ULong> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /**
+     * One notification per level 2 notice, so a secret used while the phone
+     * is in a pocket is heard of and can be stopped from there. It follows
+     * the notice, and goes when the notice is dismissed in the app. It sounds
+     * once, on arrival, and only if the app is not on screen. Called by the
+     * controller's observer, one call at a time.
+     */
+    private fun showNotices(notices: List<MayiController.ActiveNotice>) {
+        if (notices.isEmpty() && noticesShown.isEmpty()) return
+        val manager = getSystemService(NotificationManager::class.java)
+        for (active in notices) {
+            val runId = active.notice.runId
+            val status = noticeStatus(active)
+            val arrived = runId !in noticesShown
+            if (!arrived && noticesShown[runId] == status) continue
+            noticesShown[runId] = status
+            if (runId in noticesCleared) continue
+            val quiet = arrived && foreground != null
+            manager.notify(noticeTag(runId), NOTE_NOTICE, noticeNotification(runId, NoticeText(active.notice), status, quiet))
+        }
+        val listed = notices.mapTo(HashSet()) { it.notice.runId }
+        for (runId in noticesShown.keys.filter { it !in listed }) {
+            manager.cancel(noticeTag(runId), NOTE_NOTICE)
+            noticesShown.remove(runId)
+            noticesCleared.remove(runId)
+        }
+    }
+
+    /** How a notice ended, as its card says it; null while the command runs. */
+    private fun noticeStatus(active: MayiController.ActiveNotice): String? = when {
+        active.stopped -> "Stopped, and its session revoked"
+        !active.ended -> null
+        active.notice.request.site != null ->
+            if (active.exitCode == null || active.exitCode == 0) "Sign-in done" else "Sign-in not completed"
+        else -> "Command finished" + (active.exitCode?.let { ", exit $it" } ?: "")
+    }
+
+    private fun noticeTag(runId: ULong) = "run $runId"
+
+    /**
+     * A notice as a notification: what was used, the command in full, and
+     * which machine asked. While the command runs it offers Stop; then it
+     * says how it ended, and swiping it away dismisses it in the app too.
+     * An update never sounds; [quiet] silences the first post as well.
+     */
+    private fun noticeNotification(runId: ULong, text: NoticeText, status: String?, quiet: Boolean = false): Notification {
+        val builder = Notification.Builder(this, CHANNEL_NOTICES)
+            .setSmallIcon(R.drawable.ic_stat_mayi)
+            .setColor(LOGO_BLUE)
+            .setContentTitle(text.title)
+            .setSubText(text.from)
+            .setContentText(status ?: text.command)
+            .setStyle(Notification.BigTextStyle().bigText(if (status == null) text.command else "${text.command}\n$status"))
+            .setContentIntent(openRequestsIntent())
+            .setDeleteIntent(noticeIntent(ACTION_NOTICE_CLEARED, runId))
+            .setOnlyAlertOnce(true)
+        if (quiet) {
+            // How NotificationCompat's setSilent does it: a child of a group
+            // whose summary alone may sound, and that has no summary.
+            builder.setGroup("silent").setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+        }
+        if (status == null) {
+            builder.addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(this, R.drawable.ic_stat_mayi), "Stop", noticeIntent(ACTION_STOP, runId, text),
+                )
+                    // Stopping is the safe direction, so it works from the lock
+                    // screen too, wherever the owner's settings show the notification.
+                    .setAuthenticationRequired(false)
+                    .build(),
+            )
+        } else {
+            builder.setAutoCancel(true)
+        }
+        return builder.build()
+    }
+
+    /** One per run and action; Stop carries the notice's words, in case Mayi restarted since. */
+    private fun noticeIntent(action: String, runId: ULong, text: NoticeText? = null): PendingIntent {
+        val intent = Intent(this, NoticeReceiver::class.java).setAction(action).setIdentifier("$action $runId")
+            .putExtra(EXTRA_RUN, runId.toLong())
+        if (text != null) {
+            intent.putExtra(EXTRA_NOTICE_TITLE, text.title).putExtra(EXTRA_NOTICE_COMMAND, text.command)
+                .putExtra(EXTRA_NOTICE_FROM, text.from)
+        }
+        return PendingIntent.getBroadcast(this, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+
+    /** Stop, on a notice's notification: the same as Stop on its card. Blocks. */
+    internal fun stopFromNotification(runId: ULong, text: NoticeText) {
+        // Stopped: the observer shows it. Not stopped but still listed: the
+        // command just ended, and the observer shows that instead.
+        if (controller.stop(runId) || controller.state.notices.any { it.notice.runId == runId }) return
+        // Mayi no longer knows the run, usually because it restarted since.
+        getSystemService(NotificationManager::class.java).notify(
+            noticeTag(runId), NOTE_NOTICE,
+            noticeNotification(runId, text, "Not stopped: it may have ended already, or Mayi restarted since"),
+        )
+    }
+
+    /** The owner swiped a notice's notification away: once it ended, that dismisses it. */
+    internal fun noticeCleared(runId: ULong) {
+        val active = controller.state.notices.find { it.notice.runId == runId } ?: return
+        if (active.done) controller.dismiss(runId) else noticesCleared.add(runId)
+    }
+
     fun serviceNotification(): Notification = Notification.Builder(this, CHANNEL_SERVICE)
         .setSmallIcon(R.drawable.ic_stat_mayi)
         .setColor(LOGO_BLUE)
@@ -449,6 +573,43 @@ class BootReceiver : BroadcastReceiver() {
 class ExitReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         (context.applicationContext as MayiApp).exit()
+    }
+}
+
+/** What a notice's notification says, in the words of its card on the Requests tab. */
+internal class NoticeText(val title: String, val command: String, val from: String) {
+    constructor(notice: dev.mayi.ffi.NoticeInfo) : this(
+        title = notice.request.site?.let { "${notice.secrets.joinToString()} was typed into ${host(it)}" }
+            ?: (notice.secrets.joinToString() + if (notice.secrets.size == 1) " was used" else " were used"),
+        command = notice.request.site ?: notice.request.command,
+        from = "From " + if (notice.request.remote) requesterParts(notice.request.requester).first else "this phone",
+    )
+}
+
+/** Stop, and swiping away, on a level 2 notice's notification. */
+class NoticeReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val app = context.applicationContext as MayiApp
+        val runId = intent.getLongExtra(EXTRA_RUN, 0).toULong()
+        val pending = goAsync()
+        // Stopping writes to the vault and tells the requester: off the main thread.
+        Thread {
+            try {
+                when (intent.action) {
+                    ACTION_STOP -> app.stopFromNotification(
+                        runId,
+                        NoticeText(
+                            intent.getStringExtra(EXTRA_NOTICE_TITLE) ?: "Mayi",
+                            intent.getStringExtra(EXTRA_NOTICE_COMMAND) ?: "",
+                            intent.getStringExtra(EXTRA_NOTICE_FROM) ?: "",
+                        ),
+                    )
+                    ACTION_NOTICE_CLEARED -> app.noticeCleared(runId)
+                }
+            } finally {
+                pending.finish()
+            }
+        }.start()
     }
 }
 

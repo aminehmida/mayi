@@ -61,6 +61,11 @@
             android:name=".ExitReceiver"
             android:exported="false" />
 
+        <!-- Stop, and swiping away, on the notification of a secret used without asking. -->
+        <receiver
+            android:name=".NoticeReceiver"
+            android:exported="false" />
+
         <!-- Every 15 minutes: serves again if Android stopped the service. -->
         <receiver
             android:name=".RestartCheck"
