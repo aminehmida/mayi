@@ -240,6 +240,12 @@ pub struct Vault {
     pub(crate) device_id: String,
 }
 
+/// An item's encrypted payload, with its data key as wrapped for this device.
+struct Sealed {
+    payload: Vec<u8>,
+    wrapped: Vec<u8>,
+}
+
 pub(crate) fn device_id(device_public: &[u8]) -> String {
     hex::encode(&Sha256::digest(device_public)[..8])
 }
@@ -801,42 +807,49 @@ impl Vault {
         Ok(())
     }
 
-    /// Decrypts the values of `items`. Level 4 items trigger one biometric
-    /// check for the whole batch, showing `prompt`.
-    pub fn reveal(&self, items: &[&ItemMeta], prompt: &str) -> Result<Vec<SecretValues>> {
-        struct Sealed {
-            payload: Vec<u8>,
-            wrapped: Vec<u8>,
-        }
+    /// Fails where [`Vault::reveal`] would fail before its biometric check:
+    /// a secret this version cannot open, or one this device holds no key
+    /// for (a level 4 secret written before it joined, until a sync brings
+    /// its key). Asks nothing, so a request can be refused before anyone is.
+    pub fn check_openable(&self, items: &[&ItemMeta]) -> Result<()> {
+        self.sealed(items).map(|_| ())
+    }
 
+    /// The stored payloads of `items` and the wraps of their data keys that
+    /// this device can open.
+    fn sealed(&self, items: &[&ItemMeta]) -> Result<Vec<Sealed>> {
         // Before any biometric check: this version could not open them.
         for meta in items {
             provider::check_known(meta).map_err(Error::Vault)?;
         }
 
-        let sealed: Vec<Sealed> = {
-            let conn = self.conn();
-            items
-                .iter()
-                .map(|meta| {
-                    let recipient = if meta.level == Level::Biometric {
-                        self.device_id.as_str()
-                    } else {
-                        VAULT_RECIPIENT
-                    };
-                    conn.query_row(
-                        "SELECT i.payload, w.wrapped FROM items i
-                         JOIN wraps w ON w.item_id = i.id
-                         WHERE i.id = ?1 AND i.version = ?2 AND i.deleted = 0
-                           AND w.recipient = ?3",
-                        params![meta.id, meta.version, recipient],
-                        |r| Ok(Sealed { payload: r.get(0)?, wrapped: r.get(1)? }),
-                    )
-                    .optional()?
-                    .ok_or_else(|| Error::NotFound(meta.name.clone()))
-                })
-                .collect::<Result<_>>()?
-        };
+        let conn = self.conn();
+        items
+            .iter()
+            .map(|meta| {
+                let recipient = if meta.level == Level::Biometric {
+                    self.device_id.as_str()
+                } else {
+                    VAULT_RECIPIENT
+                };
+                conn.query_row(
+                    "SELECT i.payload, w.wrapped FROM items i
+                     JOIN wraps w ON w.item_id = i.id
+                     WHERE i.id = ?1 AND i.version = ?2 AND i.deleted = 0
+                       AND w.recipient = ?3",
+                    params![meta.id, meta.version, recipient],
+                    |r| Ok(Sealed { payload: r.get(0)?, wrapped: r.get(1)? }),
+                )
+                .optional()?
+                .ok_or_else(|| Error::NotFound(meta.name.clone()))
+            })
+            .collect()
+    }
+
+    /// Decrypts the values of `items`. Level 4 items trigger one biometric
+    /// check for the whole batch, showing `prompt`.
+    pub fn reveal(&self, items: &[&ItemMeta], prompt: &str) -> Result<Vec<SecretValues>> {
+        let sealed = self.sealed(items)?;
 
         let biometric: Vec<usize> = (0..items.len())
             .filter(|&i| items[i].level == Level::Biometric)

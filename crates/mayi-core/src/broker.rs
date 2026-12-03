@@ -35,6 +35,8 @@ pub struct Requester {
 pub struct PromptSecret {
     pub name: String,
     pub level: Level,
+    /// The owner is asked about it. At level 4, allowing is followed by the
+    /// fingerprint check, which opens it.
     pub needs_approval: bool,
 }
 
@@ -47,6 +49,15 @@ pub struct Prompt<'a> {
     pub request: &'a RunRequest,
     pub requester: &'a Requester,
     pub secrets: Vec<PromptSecret>,
+}
+
+impl Prompt<'_> {
+    /// Whether allowing leads to the fingerprint check (a level 4 secret
+    /// needs it). Such a prompt is answered once: whatever scope the UI
+    /// sends, nothing is granted for the session.
+    pub fn needs_biometric(&self) -> bool {
+        self.secrets.iter().any(|s| s.needs_approval && s.level == Level::Biometric)
+    }
 }
 
 /// An AWS sign-in a request needs has ended: the owner can sign in again
@@ -77,6 +88,8 @@ pub enum Approval {
 pub trait Ui: Send + Sync {
     /// Blocks until the user answers, or until [`Ui::withdraw`] is called
     /// for the same run, in which case it should return [`Approval::Deny`].
+    /// For a prompt that [needs the fingerprint](Prompt::needs_biometric),
+    /// offer one way to allow, once; the check follows the answer.
     fn approve(&self, prompt: &Prompt) -> Approval;
 
     /// The requester went away while its prompt was showing: take the prompt
@@ -530,9 +543,21 @@ impl Broker {
             })
             .collect();
 
-        // One prompt covers every secret that needs approval.
+        // A level 4 secret this device holds no key for is refused before
+        // anyone is asked, as opening it would refuse it after.
+        let sealed: Vec<&ItemMeta> = plans
+            .iter()
+            .filter(|p| p.verdict == Verdict::Biometric && p.meta.level == Level::Biometric)
+            .map(|p| &p.meta)
+            .collect();
+        self.vault.check_openable(&sealed).map_err(|e| Refused::unavailable(e.to_string()))?;
+
+        // One prompt covers every secret that needs the owner. Level 4 ones
+        // are on it too: the owner reads the command, the requester and the
+        // reason there, and the fingerprint is asked only once they allow.
+        let biometric_needed = plans.iter().any(|p| p.verdict == Verdict::Biometric);
         let mut scope = GrantScope::Once;
-        if plans.iter().any(|p| p.verdict == Verdict::Prompt) {
+        if biometric_needed || plans.iter().any(|p| p.verdict == Verdict::Prompt) {
             let prompt = Prompt {
                 run_id,
                 request,
@@ -542,11 +567,15 @@ impl Broker {
                     .map(|p| PromptSecret {
                         name: p.shown(),
                         level: p.level,
-                        needs_approval: p.verdict == Verdict::Prompt,
+                        needs_approval: matches!(p.verdict, Verdict::Prompt | Verdict::Biometric),
                     })
                     .collect(),
             };
             match self.ui.approve(&prompt) {
+                // Level 4 needs the owner at every use, so a request with a
+                // level 4 secret is allowed once, whatever the UI sent:
+                // nothing in it is granted for the session.
+                Approval::Allow(_) if biometric_needed => {}
                 Approval::Allow(s) => scope = s,
                 Approval::Deny => return Err(Refused::denied("denied by the user")),
             }
@@ -561,7 +590,7 @@ impl Broker {
             .collect();
         if !presence.is_empty() {
             let names: Vec<String> = presence.iter().map(|p| p.shown()).collect();
-            let text = biometric_prompt(site.as_ref(), request, requester, &names);
+            let text = biometric_prompt(site.as_ref(), &names);
             self.biometric(run_id, || self.vault.confirm_presence(&text))?;
         }
 
@@ -579,7 +608,7 @@ impl Broker {
         }
         let biometric_names: Vec<String> = biometric.iter().map(|p| p.shown()).collect();
         for (group, text) in [
-            (&biometric, biometric_prompt(site.as_ref(), request, requester, &biometric_names)),
+            (&biometric, biometric_prompt(site.as_ref(), &biometric_names)),
             (&plain, String::new()),
         ] {
             if group.is_empty() {
@@ -771,15 +800,13 @@ impl Broker {
     }
 }
 
-fn biometric_prompt(site: Option<&Origin>, request: &RunRequest, requester: &Requester, names: &[String]) -> String {
+/// What the system's fingerprint sheet says. Short, as it is asked only
+/// after the owner allowed the request on Mayi's own prompt, which showed it
+/// in full.
+fn biometric_prompt(site: Option<&Origin>, names: &[String]) -> String {
     match site {
-        Some(origin) => format!("Sign in to {origin} with {} on {}", names.join(", "), requester.id),
-        None => format!(
-            "Unlock {} for `{}` on {}",
-            names.join(", "),
-            policy::command_line(&request.shown_argv()),
-            requester.id
-        ),
+        Some(origin) => format!("Sign in to {origin} with {}", names.join(", ")),
+        None => format!("Unlock {} for the command you allowed", names.join(", ")),
     }
 }
 
@@ -800,11 +827,18 @@ mod tests {
         sign_ins: AtomicUsize,
         /// When set, "signing in again" brings this AWS session back.
         revive: Mutex<Option<Arc<FakeAws>>>,
+        /// Prompts and fingerprint checks in the order they came, shared
+        /// with the fixture's keys.
+        events: Arc<Mutex<Vec<String>>>,
     }
 
     impl Ui for FakeUi {
-        fn approve(&self, _: &Prompt) -> Approval {
+        fn approve(&self, prompt: &Prompt) -> Approval {
             self.prompts.fetch_add(1, Ordering::SeqCst);
+            let asked: Vec<&str> =
+                prompt.secrets.iter().filter(|s| s.needs_approval).map(|s| s.name.as_str()).collect();
+            let then = if prompt.needs_biometric() { ", then the fingerprint" } else { "" };
+            lock(&self.events).push(format!("ask about {}{then}", asked.join(" ")));
             match *lock(&self.answer) {
                 Some(scope) => Approval::Allow(scope),
                 None => Approval::Deny,
@@ -840,9 +874,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let biometric_ok = Arc::new(AtomicBool::new(true));
         let biometric_checks = Arc::new(AtomicUsize::new(0));
-        let (ok, checks) = (biometric_ok.clone(), biometric_checks.clone());
-        let keys = SoftwareKeys::generate(move |_| {
+        let ui = Arc::new(FakeUi::default());
+        let (ok, checks, events) = (biometric_ok.clone(), biometric_checks.clone(), ui.events.clone());
+        let keys = SoftwareKeys::generate(move |prompt| {
             checks.fetch_add(1, Ordering::SeqCst);
+            lock(&events).push(format!("fingerprint: {prompt}"));
             ok.load(Ordering::SeqCst)
         });
         let vault = Vault::create(&dir.path().join("v.db"), Arc::new(keys), "test").unwrap();
@@ -885,7 +921,6 @@ mod tests {
                 })
                 .unwrap();
         }
-        let ui = Arc::new(FakeUi::default());
         let broker = Broker::new(vault, ui.clone(), Rules::default());
         Fixture { broker, ui, biometric_ok, biometric_checks, _dir: dir }
     }
@@ -977,7 +1012,9 @@ mod tests {
                 tags: vec![],
             })
             .unwrap();
-        let broker = Arc::new(Broker::new(vault, Arc::new(FakeUi::default()), Rules::default()));
+        let ui = Arc::new(FakeUi::default());
+        *lock(&ui.answer) = Some(GrantScope::Once);
+        let broker = Arc::new(Broker::new(vault, ui, Rules::default()));
         let run_id = broker.reserve_run();
         let asking = {
             let broker = broker.clone();
@@ -1010,25 +1047,27 @@ mod tests {
         released(f.broker.run(&aws_request("development-admin", "aws s3 rm y", "s"), &local()));
         assert_eq!(f.ui.prompts.load(Ordering::SeqCst), 2);
 
-        // Level 4: the fingerprint, whatever was approved for other profiles.
+        // Level 4: asked about, then the fingerprint, whatever was approved
+        // for other profiles.
         assert_eq!(checks(), before);
         let env = released(f.broker.run(&aws_request("production-admin", "aws s3 rm x", "s"), &local()));
         assert!(env["AWS_ACCESS_KEY_ID"].contains("123456789012admin"));
-        assert_eq!(checks(), before + 1);
+        assert_eq!((f.ui.prompts.load(Ordering::SeqCst), checks()), (3, before + 1));
         released(f.broker.run(&aws_request("production-admin", "aws s3 rm x", "s"), &local()));
-        assert_eq!(checks(), before + 1, "the same command again within minutes");
+        assert_eq!((f.ui.prompts.load(Ordering::SeqCst), checks()), (3, before + 1), "the same command again within minutes");
         f.biometric_ok.store(false, Ordering::SeqCst);
         assert_eq!(
             denied(f.broker.run(&aws_request("production-admin", "aws s3 rm z", "s"), &local())),
             "biometric check failed or was cancelled"
         );
+        assert_eq!(f.ui.prompts.load(Ordering::SeqCst), 4);
 
         // A profile the sign-in does not offer, or two at once, are refused.
         assert!(denied(f.broker.run(&aws_request("staging-admin", "aws s3 ls", "s"), &local())).contains("no profile"));
         let mut two = aws_request("production-ro", "aws s3 ls", "s");
         two.bindings[1].field = "production-admin/secret_access_key".into();
         assert!(denied(f.broker.run(&two, &local())).contains("one profile"));
-        assert_eq!(f.ui.prompts.load(Ordering::SeqCst), 2, "refused before anyone is asked");
+        assert_eq!(f.ui.prompts.load(Ordering::SeqCst), 4, "refused before anyone is asked");
     }
 
     #[test]
@@ -1258,6 +1297,7 @@ mod tests {
     #[test]
     fn level_4_checks_biometrics_and_caches_per_command() {
         let f = fixture();
+        *lock(&f.ui.answer) = Some(GrantScope::Once);
         f.biometric_ok.store(false, Ordering::SeqCst);
         assert_eq!(
             denied(f.broker.run(&request(&["L4"], "deploy", "s"), &local())),
@@ -1271,10 +1311,77 @@ mod tests {
         let env = released(f.broker.run(&request(&["L4"], "deploy", "s"), &local()));
         assert_eq!(&**env.get("ENV_L4").unwrap(), "L4-secret");
         assert_eq!(f.biometric_checks.load(Ordering::SeqCst), 1, "window covers the repeat");
+        assert_eq!(f.ui.prompts.load(Ordering::SeqCst), 2, "and asks nothing for it");
 
         released(f.broker.run(&request(&["L4"], "other", "s"), &local()));
         assert_eq!(f.biometric_checks.load(Ordering::SeqCst), 2, "other command checks again");
-        assert_eq!(f.ui.prompts.load(Ordering::SeqCst), 0);
+        assert_eq!(f.ui.prompts.load(Ordering::SeqCst), 3);
+    }
+
+    /// The owner reads a level 4 request on the same prompt as level 3, and
+    /// the system's fingerprint sheet, which shows one sentence, follows.
+    #[test]
+    fn level_4_is_asked_about_before_the_fingerprint() {
+        let (f, _api) = aws_fixture(3600);
+        *lock(&f.ui.answer) = Some(GrantScope::Once);
+        released(f.broker.run(&request(&["L4"], "deploy prod", "s"), &local()));
+        released(f.broker.run(&aws_request("production-admin", "aws s3 rm x", "s"), &local()));
+        released(f.broker.run(&sign_in("GH4", "https://github.com", &["password"], "s"), &local()));
+        assert_eq!(
+            *lock(&f.ui.events),
+            [
+                "ask about L4, then the fingerprint",
+                "fingerprint: Unlock L4 for the command you allowed",
+                "ask about acme/production-admin, then the fingerprint",
+                "fingerprint: Unlock acme/production-admin for the command you allowed",
+                "ask about GH4, then the fingerprint",
+                "fingerprint: Sign in to https://github.com with GH4",
+            ]
+        );
+        let log = f.broker.vault().audit_tail(3).unwrap();
+        assert!(log.iter().all(|e| e.outcome == "released" && e.secrets[0].via == "biometric"));
+    }
+
+    #[test]
+    fn a_level_4_request_denied_on_its_prompt_never_reaches_the_fingerprint() {
+        let (f, _api) = aws_fixture(3600);
+        for request in [
+            request(&["L4"], "deploy", "s"),
+            request(&["L3", "L4"], "deploy", "s"),
+            aws_request("production-admin", "aws s3 rm x", "s"),
+            sign_in("GH4", "https://github.com", &["password"], "s"),
+        ] {
+            assert_eq!(told(f.broker.run(&request, &local())), (RefusalKind::Denied, "denied by the user".into()));
+        }
+        assert_eq!(f.ui.prompts.load(Ordering::SeqCst), 4);
+        assert_eq!(f.biometric_checks.load(Ordering::SeqCst), 0);
+        assert!(f.broker.vault().audit_tail(4).unwrap().iter().all(|e| e.outcome == "denied: denied by the user"));
+    }
+
+    /// Allowing for the session grants nothing at level 4, so the next use
+    /// is asked about and fingerprinted again; only the minutes-long window
+    /// for the very same command, opened by the fingerprint, remains.
+    #[test]
+    fn a_session_answer_grants_nothing_at_level_4() {
+        let (f, _api) = aws_fixture(3600);
+        let asked = || (f.ui.prompts.load(Ordering::SeqCst), f.biometric_checks.load(Ordering::SeqCst));
+        *lock(&f.ui.answer) = Some(GrantScope::SessionAny);
+        released(f.broker.run(&request(&["L4"], "deploy", "s"), &local()));
+        released(f.broker.run(&aws_request("production-admin", "aws s3 rm x", "s"), &local()));
+        assert_eq!(asked(), (2, 2));
+        released(f.broker.run(&request(&["L4"], "other", "s"), &local()));
+        released(f.broker.run(&aws_request("production-admin", "aws s3 rm y", "s"), &local()));
+        assert_eq!(asked(), (4, 4), "another command is asked about and fingerprinted again");
+        released(f.broker.run(&request(&["L4"], "deploy", "s"), &local()));
+        assert_eq!(asked(), (4, 4), "the same command within the window");
+
+        // With a level 3 secret alongside, the answer is once for both.
+        released(f.broker.run(&request(&["L3", "L4"], "make", "s"), &local()));
+        assert_eq!(asked(), (5, 5));
+        *lock(&f.ui.answer) = None;
+        assert_eq!(denied(f.broker.run(&request(&["L3"], "ls", "s"), &local())), "denied by the user");
+        assert_eq!(denied(f.broker.run(&request(&["L3"], "make", "s"), &local())), "denied by the user");
+        assert_eq!(asked(), (7, 5), "no session grant for L3 either");
     }
 
     #[test]
@@ -1286,6 +1393,87 @@ mod tests {
         assert_eq!(f.ui.prompts.load(Ordering::SeqCst), 1);
         assert_eq!(f.ui.notices.load(Ordering::SeqCst), 1);
         assert_eq!(f.biometric_checks.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            *lock(&f.ui.events),
+            ["ask about L3 L4, then the fingerprint", "fingerprint: Unlock L4 for the command you allowed"]
+        );
+
+        // Within the window, L4 is covered and the prompt is L3's alone.
+        released(f.broker.run(&request(&["L3", "L4"], "x", "s"), &local()));
+        assert_eq!(lock(&f.ui.events)[2], "ask about L3");
+        assert_eq!(f.biometric_checks.load(Ordering::SeqCst), 1);
+    }
+
+    /// A UI whose prompt stays up until the run is withdrawn, as a real one
+    /// does while nobody answers.
+    #[derive(Default)]
+    struct WaitingUi {
+        showing: AtomicBool,
+        withdrawn: (Mutex<bool>, std::sync::Condvar),
+    }
+
+    impl Ui for WaitingUi {
+        fn approve(&self, _: &Prompt) -> Approval {
+            self.showing.store(true, Ordering::SeqCst);
+            let (done, wake) = &self.withdrawn;
+            let mut withdrawn = lock(done);
+            while !*withdrawn {
+                withdrawn = wake.wait(withdrawn).unwrap();
+            }
+            Approval::Deny
+        }
+
+        fn withdraw(&self, _: u64) {
+            let (done, wake) = &self.withdrawn;
+            *lock(done) = true;
+            wake.notify_all();
+        }
+
+        fn notify(&self, _: &Notice) {}
+    }
+
+    /// Answered on another device, or given up by the requester (its
+    /// timeout included): the level 4 prompt goes down, as a level 3 one
+    /// does, and nobody is asked for a fingerprint.
+    #[test]
+    fn a_withdrawn_level_4_prompt_is_taken_down() {
+        let f = fixture();
+        let ui = Arc::new(WaitingUi::default());
+        let broker = Arc::new(Broker::new(f.broker.vault, ui.clone(), Rules::default()));
+        let run_id = broker.reserve_run();
+        let asking = {
+            let broker = broker.clone();
+            std::thread::spawn(move || broker.run_reserved(run_id, &request(&["L4"], "deploy", "s"), &local()))
+        };
+        while !ui.showing.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        broker.withdraw(run_id);
+        assert_eq!(told(asking.join().unwrap()), (RefusalKind::Denied, WITHDRAWN.into()));
+        assert_eq!(broker.vault().audit_tail(1).unwrap()[0].outcome, "withdrawn");
+        assert_eq!(f.biometric_checks.load(Ordering::SeqCst), 0);
+    }
+
+    /// A device that holds no key for a level 4 secret (it joined after the
+    /// secret was written, and has not synced since) refuses it at once, as
+    /// before: nobody is asked about a request it cannot release.
+    #[test]
+    fn a_level_4_secret_this_device_cannot_open_is_refused_before_asking() {
+        let f = fixture();
+        *lock(&f.ui.answer) = Some(GrantScope::Once);
+        let vault = f.broker.vault();
+        let l4 = vault.meta("L4").unwrap();
+        lock(&vault.conn)
+            .execute("DELETE FROM wraps WHERE item_id = ?1 AND recipient = ?2", [&l4.id, &vault.device_id])
+            .unwrap();
+        for names in [&["L4"][..], &["L3", "L4"]] {
+            assert_eq!(
+                told(f.broker.run(&request(names, "deploy", "s"), &local())),
+                (RefusalKind::Unavailable, "no such secret: L4".into())
+            );
+        }
+        assert_eq!(f.ui.prompts.load(Ordering::SeqCst), 0);
+        assert_eq!(f.biometric_checks.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -1393,12 +1581,13 @@ mod tests {
     #[test]
     fn level_4_sign_in_asks_for_one_fingerprint() {
         let f = fixture();
+        *lock(&f.ui.answer) = Some(GrantScope::Once);
         for field in ["username", "password", "totp"] {
             let env = released(f.broker.run(&sign_in("GH4", "https://github.com", &[field], "s"), &local()));
             assert_ne!(&**env.get(field).unwrap(), TOTP_KEY);
         }
         assert_eq!(f.biometric_checks.load(Ordering::SeqCst), 1);
-        assert_eq!(f.ui.prompts.load(Ordering::SeqCst), 0);
+        assert_eq!(f.ui.prompts.load(Ordering::SeqCst), 1, "one prompt, then one fingerprint, for every page");
     }
 
     /// A request that cannot work is the requester's to fix: refused as
@@ -1432,6 +1621,7 @@ mod tests {
     fn refusals_say_whether_they_are_final() {
         let f = fixture();
         assert_eq!(told(f.broker.run(&request(&["L3"], "x", "s"), &local())), (RefusalKind::Denied, "denied by the user".into()));
+        *lock(&f.ui.answer) = Some(GrantScope::Once);
         f.biometric_ok.store(false, Ordering::SeqCst);
         assert_eq!(
             told(f.broker.run(&request(&["L4"], "x", "s"), &local())),

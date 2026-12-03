@@ -39,6 +39,7 @@ USERNAME = "amine@example.com"
 PASSWORD = "hunter2-correct-horse"
 TOTP_KEY = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
 APPROVE_PASSWORD = "approve-only-pw"
+BIOMETRIC_PASSWORD = "fingerprint-only-pw"
 
 
 def free_port():
@@ -202,6 +203,7 @@ class Site(http.server.BaseHTTPRequestHandler):
             password = form.get("password")
             results["simple"] = form.get("email") == USERNAME and password == PASSWORD
             results["approved"] = form.get("email") == USERNAME and password == APPROVE_PASSWORD
+            results["biometric"] = form.get("email") == USERNAME and password == BIOMETRIC_PASSWORD
         elif path == "/boxes":
             results["boxes"] = code_ok(form.get("code", ""))
         elif path == "/shadow":
@@ -314,6 +316,9 @@ def main():
         added = h.run("mayi-devd", "add", "approve-login", "--login", "--site", site, "--level", "3",
                       stdin=f"{USERNAME}\n{APPROVE_PASSWORD}\n\n")
         h.check("level 3 login added", added.returncode == 0, added.stderr)
+        added = h.run("mayi-devd", "add", "biometric-login", "--login", "--site", site, "--level", "4",
+                      stdin=f"{USERNAME}\n{BIOMETRIC_PASSWORD}\n\n")
+        h.check("level 4 login added", added.returncode == 0, added.stderr)
         h.run("mayi-devd", "add", "PLAIN", "--level", "1", stdin="plain-value\n")
 
         daemon = subprocess.Popen([os.path.join(BIN, "mayi-devd"), "serve"], cwd=h.tmp, env=h.env,
@@ -418,6 +423,40 @@ def main():
         r = h.run("mayi", "fill", "approve-login", "-r", "Sign in, to be denied", "--tab", "simple", "--session", "other")
         h.check("a denial types nothing", r.returncode == 77, r.stdout + r.stderr)
 
+        print("level 4")
+        h.open(h.site + "/simple")
+        prompts.clear()
+
+        def approve_then_fingerprint():
+            h.wait_for(lambda: any("approval needed" in line for line in prompts), "the approval prompt", 20)
+            daemon.stdin.write("o\n")
+            daemon.stdin.flush()
+            h.wait_for(lambda: any("biometric check" in line for line in prompts), "the fingerprint check", 20)
+            daemon.stdin.write("yes\n")
+            daemon.stdin.flush()
+
+        threading.Thread(target=approve_then_fingerprint, daemon=True).start()
+        r = h.run("mayi", "fill", "biometric-login", "-r", "Sign in with the fingerprint")
+        shown = "".join(prompts)
+        # From this prompt on: the last one's choices end without a newline.
+        asked = shown[shown.find("approval needed"):]
+        h.check("level 4 is approved, then fingerprinted, then fills",
+                r.returncode == 0 and h.status().get("biometric") is True, r.stdout + r.stderr)
+        h.check("the level 4 prompt shows the site and offers one way to allow",
+                f"sign in: http://{site}" in asked and "[o]nce, then the fingerprint check  [d]eny" in asked
+                and "[s]ession" not in asked, shown)
+        h.check("the fingerprint is asked after the prompt",
+                "biometric check" in shown and shown.index("approval needed") < shown.index("biometric check"), shown)
+
+        h.open(h.site + "/simple")
+        prompts.clear()
+        threading.Thread(target=lambda: (h.wait_for(lambda: any("approval needed" in l for l in prompts), "prompt", 20),
+                                         daemon.stdin.write("d\n"), daemon.stdin.flush()), daemon=True).start()
+        r = h.run("mayi", "fill", "biometric-login", "-r", "Sign in, to be denied", "--tab", "simple", "--session", "other-4")
+        time.sleep(0.3)
+        h.check("a level 4 denial asks for no fingerprint",
+                r.returncode == 77 and not any("biometric check" in l for l in prompts), r.stdout + r.stderr)
+
         if h.views:
             print("what the agent's browser tool sees")
             h.check("the username is visible to the agent", any(USERNAME in v["snapshot"] for v in h.views))
@@ -427,7 +466,8 @@ def main():
         print("nothing secret printed")
         code_now = totp(TOTP_KEY, time.time())
         everything = "".join(h.outputs)
-        for name, value in [("password", PASSWORD), ("level 3 password", APPROVE_PASSWORD), ("two-factor key", TOTP_KEY)]:
+        for name, value in [("password", PASSWORD), ("level 3 password", APPROVE_PASSWORD),
+                            ("level 4 password", BIOMETRIC_PASSWORD), ("two-factor key", TOTP_KEY)]:
             h.check(f"no {name} in any output", value not in everything)
         h.check("no current code in any output", code_now not in everything)
         log = h.run("mayi-devd", "log", "-n", "40").stdout

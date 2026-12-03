@@ -324,21 +324,32 @@ impl Ui for Terminal {
             .secrets
             .iter()
             .map(|s| {
-                let note = if s.needs_approval { ", needs approval" } else { "" };
+                let note = match (s.needs_approval, s.level) {
+                    (true, Level::Biometric) => ", needs approval and the fingerprint",
+                    (true, _) => ", needs approval",
+                    _ => "",
+                };
                 format!("{} (level {}{note})", s.name, s.level as u8)
             })
             .collect();
+        // Level 4 is allowed once, then the (simulated) fingerprint is asked.
+        let biometric = prompt.needs_biometric();
+        let choices = if biometric {
+            "[o]nce, then the fingerprint check  [d]eny"
+        } else {
+            "[o]nce  [s]ession, this command  [a]ny command this session  [d]eny"
+        };
         *lock(&self.asking_for) = Some(prompt.run_id);
         let answer = self.ask(&format!(
-            "\n── approval needed ──\n{}  secrets : {}\n[o]nce  [s]ession, this command  [a]ny command this session  [d]eny > ",
+            "\n── approval needed ──\n{}  secrets : {}\n{choices} > ",
             describe(prompt.request, prompt.requester),
             secrets.join(", "),
         ));
         *lock(&self.asking_for) = None;
         match answer.as_str() {
             "o" | "once" => Approval::Allow(GrantScope::Once),
-            "s" | "session" => Approval::Allow(GrantScope::SessionCommand),
-            "a" | "any" => Approval::Allow(GrantScope::SessionAny),
+            "s" | "session" if !biometric => Approval::Allow(GrantScope::SessionCommand),
+            "a" | "any" if !biometric => Approval::Allow(GrantScope::SessionAny),
             _ => Approval::Deny,
         }
     }

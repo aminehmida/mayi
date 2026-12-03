@@ -132,9 +132,15 @@ pub struct RequestInfo {
 pub struct PromptSecret {
     pub name: String,
     pub level: u8,
+    /// The owner is asked about it. At level 4, allowing is followed by the
+    /// fingerprint check (Touch ID, an Apple Watch or the password on a Mac).
     pub needs_approval: bool,
 }
 
+/// A request to allow or deny. When a secret that needs approval is at
+/// level 4, the fingerprint check follows the answer: offer a single
+/// allowing choice, `Once`, that says so. The core grants nothing for the
+/// session in such a request, whatever choice comes back.
 #[derive(Clone, uniffi::Record)]
 pub struct PromptInfo {
     pub run_id: u64,
