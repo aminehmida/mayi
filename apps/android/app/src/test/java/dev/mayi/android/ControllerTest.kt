@@ -93,6 +93,69 @@ class ControllerTest {
     }
 
     @Test
+    fun aVaultThatDidNotOpenIsNotEmpty() {
+        val controller = MayiController()
+        assertEquals("nothing is known before it opens", MayiController.VaultStatus.Opening, controller.state.vault)
+        assertFalse(controller.vaultIsEmpty)
+
+        // A damaged file: the screens say so, and offer nothing that would set it aside.
+        val broken = File(dir, "broken.db").apply { writeText("not a vault") }
+        assertTrue(runCatching { controller.open(broken.path, "phone", TestKeys(), 0u) }.isFailure)
+        val failed = controller.state.vault as MayiController.VaultStatus.Failed
+        assertTrue(failed.reason, whyNotOpened(failed.reason).startsWith("The vault file on this phone could not be read."))
+        assertFalse("a vault that did not open is not empty", controller.vaultIsEmpty)
+        assertNull("nothing was listened on", controller.state.unreachable)
+        assertEquals("not a vault", broken.readText())
+
+        // Another vault, which this phone's keys do not open.
+        val other = File(dir, "other.db").path
+        MayiController().open(other, "other", TestKeys())
+        val stranger = MayiController()
+        assertTrue(runCatching { stranger.open(other, "phone", TestKeys()) }.isFailure)
+        val reason = (stranger.state.vault as MayiController.VaultStatus.Failed).reason
+        assertTrue(reason, whyNotOpened(reason).contains("secure hardware did not unlock it"))
+        assertFalse(stranger.vaultIsEmpty)
+    }
+
+    @Test
+    fun tryingAgainOpensAVaultThatFailedTo() {
+        val keys = TestKeys()
+        var keystoreReady = false
+        val provider = { if (keystoreReady) keys else throw IllegalStateException("Keystore: not ready") }
+        val controller = MayiController()
+        val path = File(dir, "retry.db").path
+        assertTrue(runCatching { controller.open(path, "phone", provider) }.isFailure)
+        assertEquals(MayiController.VaultStatus.Failed("Keystore: not ready"), controller.state.vault)
+        assertFalse(controller.vaultIsEmpty)
+
+        keystoreReady = true
+        controller.open(path, "phone", provider)
+        assertEquals(MayiController.VaultStatus.Open, controller.state.vault)
+        assertTrue("a new vault, open and empty", controller.vaultIsEmpty)
+        assertNull(controller.saveSecret("TOKEN", 3u, mapOf("value" to "abc"), emptyList(), 900u))
+        assertFalse(controller.vaultIsEmpty)
+    }
+
+    @Test
+    fun aPortInUseLeavesTheVaultOpen() {
+        val keys = TestKeys()
+        val path = File(dir, "port.db").path
+        val taken = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("0.0.0.0"))
+        val port = taken.localPort.toUShort()
+        val controller = MayiController()
+        controller.open(path, "phone", keys, port)
+        assertEquals(MayiController.VaultStatus.Open, controller.state.vault)
+        val reason = controller.state.unreachable
+        assertTrue("$reason", reason != null && "already in use" in reason)
+
+        // Once the port is free, trying again listens on it.
+        taken.close()
+        controller.open(path, "phone", keys, port)
+        assertNull(controller.state.unreachable)
+        assertEquals(MayiController.VaultStatus.Open, controller.state.vault)
+    }
+
+    @Test
     fun aPairedMachineIsServedAtEveryLevel() {
         val keys = TestKeys()
         val (controller, _) = phone(keys)

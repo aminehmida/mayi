@@ -244,12 +244,17 @@ class MayiApp : Application() {
         ContextCompat.startForegroundService(this, Intent(this, VaultService::class.java))
     }
 
-    /** Opens the vault and starts serving. Safe to call more than once. */
+    /**
+     * Opens the vault and starts serving. Safe to call more than once: it
+     * tries again what failed. How it went is in the controller's state, for
+     * the screens and the notification. Returns an error message if the
+     * vault did not open, else null, even if other devices cannot reach it
+     * ([MayiController.State.unreachable]).
+     */
     @Synchronized
     fun open(): String? = try {
-        if (controller.device == null) {
-            controller.open(vaultFile.path, defaultDeviceName, keys)
-        }
+        // The keys are made inside, so a Keystore failure counts as the vault failing to open.
+        controller.open(vaultFile.path, defaultDeviceName, { keys }, PORT)
         publish()
         scheduleRestartCheck()
         null
@@ -258,7 +263,6 @@ class MayiApp : Application() {
     }
 
     private fun publish() {
-        controller.listen(PORT)
         Thread { controller.sync() }.start()
         watchNetwork()
     }
@@ -326,9 +330,12 @@ class MayiApp : Application() {
     /**
      * Moves this phone's empty vault aside and restarts the app into setup,
      * to join another vault. The file is kept, renamed. Returns an error
-     * message if the vault is not empty.
+     * message if the vault is not open, or not empty.
      */
     fun setAsideEmptyVault(activity: android.app.Activity): String? {
+        if (controller.state.vault != MayiController.VaultStatus.Open) {
+            return "Your vault is not open, so Mayi cannot tell whether it is empty, and will not set it aside."
+        }
         if (!controller.vaultIsEmpty) return "This vault holds secrets or other devices, so Mayi will not replace it."
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT).format(java.util.Date())
         filesDir.listFiles { f -> f.name == "vault.db" || f.name.startsWith("vault.db-") }?.forEach {
@@ -537,7 +544,16 @@ class MayiApp : Application() {
     fun serviceNotification(): Notification = Notification.Builder(this, CHANNEL_SERVICE)
         .setSmallIcon(R.drawable.ic_stat_mayi)
         .setColor(LOGO_BLUE)
-        .setContentTitle("Mayi is ready to answer requests")
+        .setContentTitle(
+            controller.state.let { state ->
+                when {
+                    state.vault is MayiController.VaultStatus.Failed -> "Mayi could not open your vault"
+                    state.vault != MayiController.VaultStatus.Open -> "Mayi is starting"
+                    state.unreachable != null -> "Your agents cannot reach this phone"
+                    else -> "Mayi is ready to answer requests"
+                }
+            },
+        )
         .setContentIntent(openAppIntent())
         .addAction(
             Notification.Action.Builder(
@@ -551,11 +567,38 @@ class MayiApp : Application() {
 
 /** Keeps the process alive and the vault reachable while the phone is awake. */
 class VaultService : Service() {
+    private val app get() = application as MayiApp
+
+    /** What the notification last said: whether the vault opened, and whether it can be reached. */
+    @Volatile
+    private var shown: Pair<MayiController.VaultStatus, String?>? = null
+
+    /** Says in the notification when the vault opens, fails to, or cannot be reached. */
+    private val tell = { state: MayiController.State ->
+        val now = state.vault to state.unreachable
+        if (now != shown) {
+            shown = now
+            getSystemService(NotificationManager::class.java).notify(NOTE_SERVICE, app.serviceNotification())
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        app.controller.observe(tell)
+    }
+
+    override fun onDestroy() {
+        app.controller.unobserve(tell)
+        super.onDestroy()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val app = application as MayiApp
+        shown = app.controller.state.let { it.vault to it.unreachable }
         startForeground(NOTE_SERVICE, app.serviceNotification())
+        // Its error message is not needed here: the outcome is in the
+        // controller's state, which the screens and [tell] show.
         Thread { app.open() }.start()
         return START_STICKY
     }

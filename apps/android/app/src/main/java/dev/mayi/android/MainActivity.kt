@@ -186,7 +186,7 @@ class MainActivity : FragmentActivity() {
                             ready = true
                         }
                         askBackground -> BackgroundStep(app, resumes) { askBackground = false }
-                        else -> Home(app, ::scan, resumes, openRequests)
+                        else -> WhenOpen(app) { Home(app, ::scan, resumes, openRequests) }
                     }
                     scanning.value?.let { onToken ->
                         // A window of its own, so it shows above a sheet it was opened from.
@@ -511,6 +511,89 @@ private fun JoinCodePanel(app: MayiApp, onJoined: () -> Unit, onBack: () -> Unit
         )
         error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
         TextButton(onClick = onBack) { Text("Back") }
+    }
+}
+
+// --- Opening the vault ------------------------------------------------------------
+
+/**
+ * Shows [content] once the vault is open. Until then a quiet wait, or what
+ * went wrong and a way to try again: never the empty screens of a new vault,
+ * which would offer to set the real one aside.
+ */
+@Composable
+private fun WhenOpen(app: MayiApp, content: @Composable () -> Unit) {
+    val controller = app.controller
+    var vault by remember { mutableStateOf(controller.state.vault) }
+    /** Why it last did not open: kept on screen while it tries again. */
+    var failed by remember { mutableStateOf<String?>(null) }
+    DisposableEffect(controller) {
+        val listener = { s: MayiController.State ->
+            (s.vault as? MayiController.VaultStatus.Failed)?.let { failed = it.reason }
+            vault = s.vault
+        }
+        controller.observe(listener)
+        listener(controller.state)
+        onDispose { controller.unobserve(listener) }
+    }
+    val tryAgain = { Thread { app.open() }.start() }
+    when (val status = vault) {
+        MayiController.VaultStatus.Open -> content()
+        is MayiController.VaultStatus.Failed -> VaultNotOpened(status.reason, trying = false, tryAgain)
+        MayiController.VaultStatus.Opening -> failed?.let { VaultNotOpened(it, trying = true, tryAgain) } ?: OpeningVault()
+    }
+}
+
+/** While the vault opens: nothing at first, since that is usually quick, then a quiet wait. */
+@Composable
+private fun OpeningVault() {
+    var slow by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(500)
+        slow = true
+    }
+    if (!slow) return
+    Column(
+        Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+    ) {
+        androidx.compose.material3.CircularProgressIndicator()
+        Spacer(Modifier.height(16.dp))
+        Text("Opening your vault", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** The vault did not open: what happened, the core's reason beneath it, and Try again. */
+@Composable
+private fun VaultNotOpened(reason: String, trying: Boolean, onTryAgain: () -> Unit) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Spacer(Modifier.height(48.dp))
+        AppIcon(72.dp)
+        Text("Mayi could not open your vault", style = MaterialTheme.typography.headlineSmall)
+        Text(whyNotOpened(reason), style = MaterialTheme.typography.bodyLarge, color = quiet)
+        Text(reason, style = MaterialTheme.typography.bodySmall, color = quiet)
+        Button(onClick = onTryAgain, enabled = !trying, modifier = Modifier.fillMaxWidth()) { Text("Try again") }
+        if (trying) LinearProgressIndicator(Modifier.fillMaxWidth())
+    }
+}
+
+/**
+ * What the core's [reason] for not opening the vault means, in a sentence,
+ * and what to do. The kinds are told apart by the core's wording.
+ */
+internal fun whyNotOpened(reason: String): String {
+    val r = reason.lowercase()
+    return when {
+        "no space" in r || "disk is full" in r ->
+            "This phone is out of storage space. Nothing was deleted. Free some space, then try again."
+        listOf("hardware key", "keystore", "secure hardware", "not enrolled", "decryption failed").any { it in r } ->
+            "This phone’s secure hardware did not unlock it. Nothing was deleted. Try again, or restart the phone first."
+        listOf("database", "disk", "file").any { it in r } ->
+            "The vault file on this phone could not be read. Nothing was deleted. Try again, or restart the phone first."
+        else -> "Something went wrong while opening it. Nothing was deleted. Try again, or restart the phone first."
     }
 }
 
@@ -1981,6 +2064,32 @@ private fun Devices(
     }
 
     LazyColumn {
+        // The vault opened, but nothing can reach it over the network.
+        state.unreachable?.let { reason ->
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = scheme.errorContainer),
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Your agents cannot reach this phone", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            if ("already in use" in reason) {
+                                "Another app on this phone is using port 7462, which your other devices and machines " +
+                                    "connect to. Your vault is fine. Close that app or restart the phone, then try again."
+                            } else {
+                                "Mayi could not listen for your other devices and machines. Your vault is fine, but " +
+                                    "their requests cannot reach it."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(reason, style = MaterialTheme.typography.bodySmall)
+                        Button(onClick = { Thread { app.open() }.start() }) { Text("Try again") }
+                    }
+                }
+            }
+        }
+        // Only a vault that opened and holds nothing: one that did not open is not empty.
         if (controller.vaultIsEmpty) {
             item {
                 Card(Modifier.fillMaxWidth().padding(16.dp)) {

@@ -76,7 +76,23 @@ class MayiController(
         val lastPaired: String? = null,
         /** The device that most recently joined. */
         val lastDeviceAdded: String? = null,
+        /** Whether the vault opened. Until it has, the lists above say nothing about it. */
+        val vault: VaultStatus = VaultStatus.Opening,
+        /**
+         * Why other devices and machines cannot reach this phone, if it could
+         * not listen for them. The vault works all the same.
+         */
+        val unreachable: String? = null,
     )
+
+    sealed interface VaultStatus {
+        data object Opening : VaultStatus
+
+        /** Open, and its lists read at least once. */
+        data object Open : VaultStatus
+
+        data class Failed(val reason: String) : VaultStatus
+    }
 
     @Volatile
     var state = State()
@@ -101,11 +117,37 @@ class MayiController(
         listeners.forEach { it(state) }
     }
 
-    /** Opens the vault at [vaultPath], creating it on first run. */
+    /** Opens the vault at [vaultPath], creating it on first run; see the other [open]. */
     @Throws(MayiException::class)
-    fun open(vaultPath: String, deviceName: String, keys: KeyStore) {
-        device = VaultDevice.open(vaultPath, deviceName, keys, this)
-        refresh()
+    fun open(vaultPath: String, deviceName: String, keys: KeyStore, port: UShort? = null) =
+        open(vaultPath, deviceName, { keys }, port)
+
+    /**
+     * Opens the vault at [vaultPath], creating it on first run, then listens
+     * on [port], if given. [State.vault] says whether it opened; if it did
+     * not, this also throws. A port it cannot listen on leaves the vault open
+     * and is [State.unreachable] instead. Calling it again tries again what
+     * failed.
+     */
+    fun open(vaultPath: String, deviceName: String, keys: () -> KeyStore, port: UShort? = null) {
+        if (state.vault != VaultStatus.Open) {
+            update { it.copy(vault = VaultStatus.Opening) }
+            try {
+                load(device ?: VaultDevice.open(vaultPath, deviceName, keys(), this).also { device = it })
+            } catch (e: Exception) {
+                update { it.copy(vault = VaultStatus.Failed(describe(e))) }
+                throw e
+            }
+        }
+        if (port != null) {
+            val problem = try {
+                listen(port)
+                null
+            } catch (e: Exception) {
+                describe(e)
+            }
+            update { it.copy(unreachable = problem) }
+        }
     }
 
     /** Starts accepting paired machines and other devices; returns the port. */
@@ -262,14 +304,20 @@ class MayiController(
     fun refresh() {
         val device = device ?: return
         try {
-            val secrets = device.listSecrets()
-            val devices = device.devices()
-            val machines = device.machines()
-            val log = device.auditTail(200u)
-            update { it.copy(secrets = secrets, devices = devices, machines = machines, log = log) }
+            load(device)
         } catch (e: MayiException) {
             update { it.copy(syncStatus = describe(e)) }
         }
+    }
+
+    /** Reads what the screens list. The vault counts as open once that worked. */
+    @Throws(MayiException::class)
+    private fun load(device: VaultDevice) {
+        val secrets = device.listSecrets()
+        val devices = device.devices()
+        val machines = device.machines()
+        val log = device.auditTail(200u)
+        update { it.copy(secrets = secrets, devices = devices, machines = machines, log = log, vault = VaultStatus.Open) }
     }
 
     /** Creates or replaces a secret. Returns an error message on failure. */
@@ -335,10 +383,16 @@ class MayiController(
     fun createRecoveryKey(): Result<String> =
         result { it.createRecoveryKey("Share level 4 secrets with the recovery key") }
 
-    /** Whether the vault holds nothing yet, so joining another one loses nothing. */
+    /**
+     * Whether the vault is open and holds nothing yet, so joining another one
+     * loses nothing. A vault that did not open is not empty: its lists were
+     * never read.
+     */
     val vaultIsEmpty: Boolean
-        get() = state.secrets.isEmpty() && state.machines.none { !it.revoked } &&
-            state.devices.none { !it.thisDevice && !it.removed }
+        get() = state.let { s ->
+            s.vault == VaultStatus.Open && s.secrets.isEmpty() && s.machines.none { !it.revoked } &&
+                s.devices.none { !it.thisDevice && !it.removed }
+        }
 
     /**
      * Stops accepting requests from a machine. Returns the names of the
