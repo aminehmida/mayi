@@ -172,6 +172,10 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         app.opened()
         enableEdgeToEdge()
+        // Values and the recovery key stay out of screenshots, recordings and
+        // the recents thumbnail. Sheets and dialogs are windows of their own:
+        // their default securePolicy, Inherit, copies this flag from here.
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
         }
@@ -1278,6 +1282,7 @@ private fun AddSecret(
     val scheme = MaterialTheme.colorScheme
     val mono = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace)
     val context = LocalContext.current
+    val app = context.applicationContext as MayiApp
     val severalFields = existing != null && !existing.login && existing.fields != listOf("value")
     /** The stored values, once shown: saving them unchanged changes only the rules. */
     var shown by remember { mutableStateOf<Map<String, String>?>(null) }
@@ -1285,12 +1290,45 @@ private fun AddSecret(
     /** Drop the stored two-factor key on saving. */
     var removeTwoFactor by remember { mutableStateOf(false) }
     var revealing by remember { mutableStateOf(false) }
-    fun showValues() {
+    /** The fields whose eye is open, by label; [peekAll] opens all but the two-factor key's. */
+    val peeking = remember { mutableStateMapOf<String, Boolean>() }
+    var peekAll by remember { mutableStateOf(false) }
+    /** Times Mayi locked while this sheet was open. */
+    var locks by remember { mutableIntStateOf(0) }
+    // When Mayi locks, every value is hidden, and what was loaded from the
+    // vault is dropped with any change made to it: the sheet is as it was
+    // before its values were shown. The rules stay, and so do values typed
+    // without loading the stored ones.
+    DisposableEffect(app) {
+        val forget: () -> Unit = {
+            locks++
+            peeking.clear()
+            peekAll = false
+            if (shown != null) {
+                shown = null
+                value = ""
+                username = ""
+                password = ""
+                twoFactor = ""
+                removeTwoFactor = false
+                fieldValues.clear()
+            }
+        }
+        app.appLock.observe(forget)
+        onDispose { app.appLock.unobserve(forget) }
+    }
+    /** Locked since the sheet opened: what was typed shows again only after a fingerprint. */
+    val hiding = locks > 0 && !app.unlocked && shown == null
+    /** Loads the stored values, then [then] once they are there. */
+    fun showValues(then: () -> Unit = {}) {
         val decrypt = reveal ?: return
         revealing = true
         error = null
+        val since = locks
         decrypt { result ->
             revealing = false
+            // Mayi locked while the fingerprint was asked for: nothing is shown.
+            if (locks != since) return@decrypt
             result.onSuccess { revealed ->
                 val values = revealed.fields.associate { it.name to it.value }
                 when {
@@ -1307,10 +1345,11 @@ private fun AddSecret(
                     else -> value = values["value"] ?: ""
                 }
                 shown = values
+                then()
             }.onFailure { error = MayiController.describe(it) }
         }
     }
-    LaunchedEffect(Unit) { if (revealOnOpen || loadsAtOnce) showValues() }
+    LaunchedEffect(Unit) { if (revealOnOpen || loadsAtOnce) showValues { peekAll = revealOnOpen } }
     val keep = if (editing && shown == null) "unchanged" else null
     val storedKey = shown?.get("totp")?.takeIf { !removeTwoFactor }
     /** The two-factor key saving keeps: a new one typed, else the stored one. */
@@ -1331,7 +1370,7 @@ private fun AddSecret(
         readOnly: Boolean = false, trailing: (@Composable () -> Unit)? = null,
     ) {
         key(label) {
-            var peek by remember { mutableStateOf(revealOnOpen && !private) }
+            val peek = peeking[label] ?: (peekAll && !private)
             // The eye's first press on a stored secret loads its values.
             val loadFirst = editing && shown == null && reveal != null && !private
             OutlinedTextField(
@@ -1345,8 +1384,15 @@ private fun AddSecret(
                         if (shown != null && !private) copy(text)
                         trailing?.invoke()
                         IconButton(onClick = {
-                            if (!peek && loadFirst) showValues()
-                            peek = !peek
+                            when {
+                                peek -> peeking[label] = false
+                                // Open once the value is there, not over an empty field if it was refused.
+                                loadFirst -> showValues { peeking[label] = true }
+                                hiding -> Thread {
+                                    if (app.unlock()) peeking[label] = true else error = "Showing values needs your fingerprint."
+                                }.start()
+                                else -> peeking[label] = true
+                            }
                         }) {
                             Icon(
                                 if (peek) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
@@ -1441,7 +1487,7 @@ private fun AddSecret(
                 trailingIcon = if (shown != null) ({ copy(username) }) else null,
             )
             SecretField(password, { password = it }, "Password", hint = if (locked) "unchanged" else null, readOnly = locked)
-            twoFactorKey?.let { TwoFactorCodeRow(it, copy) }
+            if (!hiding) twoFactorKey?.let { TwoFactorCodeRow(it, copy) }
             if (!locked) {
                 SecretField(
                     twoFactor, { twoFactor = it }, if (storedKey != null) "New two-factor key" else "Two-factor key (optional)",
@@ -1939,12 +1985,15 @@ private fun PairingInvitation(
 
 /**
  * The recovery key, shown once. Only "I have saved it" closes it: not a
- * swipe, the back button or a tap outside, which would lose the key.
+ * swipe, the back button or a tap outside, which would lose the key. When
+ * Mayi locks it stays, for the same reason, but covered until a fingerprint.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RecoveryKey(key: String, onClose: () -> Unit) {
     val context = LocalContext.current
+    val app = context.applicationContext as MayiApp
+    var error by remember { mutableStateOf<String?>(null) }
     ModalBottomSheet(
         onDismissRequest = {},
         sheetState = rememberModalBottomSheetState(
@@ -1964,19 +2013,37 @@ private fun RecoveryKey(key: String, onClose: () -> Unit) {
                 "Write it down or print it, and keep it somewhere offline. It is not stored, and it is not shown again.",
                 style = MaterialTheme.typography.bodyMedium,
             )
-            CodeWell(key, maxLines = 4)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Copied as a secret's value is: kept out of the clipboard preview, and cleared after a minute.
-                OutlinedButton(onClick = { copySecret(context, key) }) { Text("Copy") }
-                OutlinedButton(onClick = { shareText(context, key) }) { Text("Share") }
+            val unlocked = app.unlocked
+            if (unlocked) {
+                CodeWell(key, maxLines = 4)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Copied as a secret's value is: kept out of the clipboard preview, and cleared after a minute.
+                    OutlinedButton(onClick = { copySecret(context, key) }) { Text("Copy") }
+                    OutlinedButton(onClick = { shareText(context, key) }) { Text("Share") }
+                }
+            } else {
+                Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "Hidden while Mayi is locked.", style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
+                }
             }
             Text(
                 "With this key and a copy of the vault file, anyone can read every secret. It restores a Mac whose keys were lost. Making a new key replaces this one. A copy is cleared from the clipboard after a minute.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
             Row {
                 Spacer(Modifier.weight(1f))
-                Button(onClick = onClose) { Text("I have saved it") }
+                if (unlocked) {
+                    Button(onClick = onClose) { Text("I have saved it") }
+                } else {
+                    Button(onClick = {
+                        error = null
+                        Thread { if (!app.unlock("Show your recovery key")) error = "Showing the key needs your fingerprint." }.start()
+                    }) { Text("Show the key") }
+                }
             }
         }
     }

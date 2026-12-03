@@ -88,29 +88,25 @@ class MayiApp : Application() {
     val defaultDeviceName: String
         get() = Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
 
+    /** Whether the owner confirmed since Mayi last locked; screens observe it. */
+    val appLock = AppLock { authenticate(it) }
+
     /**
      * The owner confirmed with a fingerprint since the screen last locked, so
      * showing values, pairing and the like ask nothing more. Level 4 secrets
-     * still ask on every use.
+     * still ask on every use. Compose state, so screens follow it.
      */
-    @Volatile
-    var unlocked = false
-        private set
+    val unlocked: Boolean get() = appLock.unlocked
 
     /** When the app last went to the background, or 0 while it is on screen. */
     @Volatile
     var backgroundSince = 0L
 
     /** Asks for a fingerprint once, then stays unlocked until [lock]. Blocks. */
-    @Synchronized
-    fun unlock(reason: String = "Unlock Mayi"): Boolean {
-        if (!unlocked) unlocked = authenticate(reason)
-        return unlocked
-    }
+    fun unlock(reason: String = "Unlock Mayi"): Boolean = appLock.unlock(reason)
 
-    fun lock() {
-        unlocked = false
-    }
+    /** Locks, and has the screens hide the values they show. On the main thread. */
+    fun lock() = appLock.lock()
 
     /**
      * A recovery key just made, until the owner says it is saved. It is not
