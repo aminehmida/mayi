@@ -60,10 +60,13 @@ import Testing
         try await eventually { phone.secrets.contains { $0.name == "FROM_MAC" } }
 
         // The phone can serve its own requests for a level 4 secret written on the Mac.
-        let result = try await mayi(
+        async let result = mayi(
             ["run", "-s", "L4", "-r", "on the phone", "--", "sh", "-c", "echo ${#L4}"],
             socket: dir.appendingPathComponent("phone.sock").path)
-        #expect(result.out == "4\n")
+        try await eventually { phone.pending.count == 1 }
+        phone.answer(phone.pending[0].id, .once)
+        #expect(try await result.out == "4\n")
+        #expect(phoneKeys.prompts.last == "Unlock L4 for the command you allowed")
 
         #expect(mac.removeDevice(id: phone.devices.first { $0.thisDevice }!.id) == nil)
         #expect(mac.devices.first { $0.name == "phone" }?.removed == true)
@@ -101,9 +104,11 @@ import Testing
         try mac.start(keys: macKeys, paths: macPaths, deviceName: "mac")
         #expect(mac.secrets.map(\.name) == ["L1", "L4"])
         #expect(!mac.vaultIsEmpty)
-        let result = try await mayi(
+        async let result = mayi(
             ["run", "-s", "L4", "-r", "on the new Mac", "--", "sh", "-c", "echo ${#L4}"], socket: macPaths.socket)
-        #expect(result.out == "4\n")
+        try await eventually { mac.pending.count == 1 }
+        mac.answer(mac.pending[0].id, .once)
+        #expect(try await result.out == "4\n")
     }
 
     @Test func anEmptyVaultCanBeSetAsideToJoinAnother() throws {
@@ -155,7 +160,8 @@ import Testing
             _ = try VaultDevice.open(vaultPath: vaultPath, deviceName: "mac", keys: newKeys, ui: SilentUi())
         }
         try recoverVault(vaultPath: vaultPath, deviceName: "mac", keys: newKeys, recoveryKey: key)
-        let restored = try VaultDevice.open(vaultPath: vaultPath, deviceName: "mac", keys: newKeys, ui: SilentUi())
+        let restored = try VaultDevice.open(
+            vaultPath: vaultPath, deviceName: "mac", keys: newKeys, ui: SilentUi(answer: .once))
         try restored.serve(socketPath: dir.appendingPathComponent("r.sock").path)
         let result = try await mayi(
             ["run", "-s", "L4", "-r", "after recovery", "--", "sh", "-c", "echo ${#L4}"],

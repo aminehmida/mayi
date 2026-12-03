@@ -32,6 +32,27 @@ import Testing
             dark: false)
     }
 
+    /// Level 4 gets the same prompt, with one way to allow that leads to Touch ID.
+    @Test func biometricApproval() async throws {
+        let remote = RequestInfo(
+            command: "/opt/homebrew/bin/psql postgresql://deploy@db.internal:5432/production -c 'select count(*) from orders where created_at > now() - interval '\\''1 day'\\'''",
+            site: nil, fields: [], cwd: "/srv/reports", reason: "Count yesterday's orders for the daily report",
+            agent: "claude-code", session: "ppid:48213", host: "build-vm", requester: "build-vm (3f9a1c2e)", remote: true)
+        let prompt = PromptInfo(
+            runId: 3, request: remote, secrets: [PromptSecret(name: "PROD_DB", level: 4, needsApproval: true)])
+        try await snapshot(
+            ApprovalView(prompt: prompt, guardDelay: .zero) { _ in }, name: "approval-biometric-light", dark: false)
+        try await snapshot(ApprovalView(prompt: prompt, guardDelay: .zero) { _ in }, name: "approval-biometric-dark")
+        // With a level 3 secret alongside, the answer is still once, then Touch ID.
+        let mixed = PromptInfo(
+            runId: 4, request: request,
+            secrets: [
+                PromptSecret(name: "AWS_SECRET_ACCESS_KEY", level: 3, needsApproval: true),
+                PromptSecret(name: "PROD_DB", level: 4, needsApproval: true),
+            ])
+        try await snapshot(ApprovalView(prompt: mixed, guardDelay: .zero) { _ in }, name: "approval-mixed", dark: false)
+    }
+
     @Test func signInApproval() async throws {
         let prompt = PromptInfo(
             runId: 2, request: signIn, secrets: [PromptSecret(name: "github", level: 3, needsApproval: true)])

@@ -58,6 +58,31 @@ import Testing
         #expect(choices == [.deny])
     }
 
+    /// A level 4 request has one way to allow, "Continue with Touch ID", held
+    /// back like the others, which answers once: no session choice is offered.
+    @Test func levelFourOffersOneHeldBackWayToAllow() async throws {
+        let biometric = PromptInfo(
+            runId: 3, request: prompt.request, secrets: [PromptSecret(name: "PROD_DB", level: 4, needsApproval: true)])
+        var choices: [ApprovalChoice] = []
+        let (held, heldHosting) = show(ApprovalView(prompt: biometric, guardDelay: .seconds(60)) { choices.append($0) })
+        defer { held.close() }
+        try await Task.sleep(for: .milliseconds(300))
+        heldHosting.layoutSubtreeIfNeeded()
+        #expect(sessionMenu(in: heldHosting) == nil)
+        doubleClick(allowOnce(in: held), in: held)
+        #expect(choices.isEmpty, "held back")
+
+        let shown = Date()
+        let (ready, _) = show(ApprovalView(prompt: biometric, guardDelay: .milliseconds(300)) { choices.append($0) })
+        defer { ready.close() }
+        try await eventually {
+            click(allowOnce(in: ready), in: ready)
+            return !choices.isEmpty
+        }
+        #expect(choices == [.once])
+        #expect(Date().timeIntervalSince(shown) >= 0.3)
+    }
+
     /// On the AWS sign-in panel, "Not Now" answers at once, as Deny does.
     @Test func signInAgainCanBeDeclinedAtOnce() async throws {
         let model = AppModel(presence: FixedPresence())

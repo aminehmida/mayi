@@ -93,22 +93,58 @@ import Testing
         #expect(try await other.status == 77)
     }
 
-    @Test func levelFourNeedsTheBiometricKey() async throws {
+    @Test func levelFourIsAskedAboutThenNeedsTheBiometricKey() async throws {
+        // The same prompt as level 3 comes first; denying there asks for no fingerprint.
+        async let denied = run("L4", "echo $L4")
+        try await eventually { model.pending.count == 1 }
+        let prompt = model.pending[0].prompt
+        #expect(prompt.secrets.map(\.name) == ["L4"] && prompt.secrets[0].needsApproval && prompt.secrets[0].level == 4)
+        #expect(prompt.request.command == "/bin/sh -c 'echo $L4'")
+        model.answer(model.pending[0].id, .deny)
+        #expect(try await denied.status == 77)
+        #expect(keys.prompts.isEmpty)
+
         keys.allowBiometric = false
-        let refused = try await run("L4", "echo $L4")
-        #expect(refused.status == 77)
-        #expect(refused.err.contains("biometric check failed"))
+        async let refused = run("L4", "echo $L4")
+        try await eventually { model.pending.count == 1 }
+        model.answer(model.pending[0].id, .once)
+        let refusedResult = try await refused
+        #expect(refusedResult.status == 77)
+        #expect(refusedResult.err.contains("biometric check failed"))
 
         keys.allowBiometric = true
-        let allowed = try await run("L4", "echo \"${#L4} $L4\"")
-        #expect(allowed.out == "15 [masked]\n")
-        #expect(keys.prompts.last == "Unlock L4 for `/bin/sh -c 'echo \"${#L4} $L4\"'` on local")
-        #expect(model.pending.isEmpty, "the biometric check is the approval")
+        async let allowed = run("L4", "echo \"${#L4} $L4\"")
+        try await eventually { model.pending.count == 1 }
+        // Whatever comes back, nothing at level 4 is granted for the session.
+        model.answer(model.pending[0].id, .sessionAny)
+        #expect(try await allowed.out == "15 [masked]\n")
+        #expect(keys.prompts.last == "Unlock L4 for the command you allowed")
 
-        // Within the window the same command needs no second check.
+        // Within the window the same command needs no second check, nor a prompt.
         let count = keys.prompts.count
         #expect(try await run("L4", "echo \"${#L4} $L4\"").status == 0)
         #expect(keys.prompts.count == count)
+        #expect(model.pending.isEmpty)
+        async let other = run("L4", "echo other $L4")
+        try await eventually { model.pending.count == 1 }
+        model.answer(model.pending[0].id, .deny)
+        #expect(try await other.status == 77)
+        #expect(keys.prompts.count == count)
+    }
+
+    @Test func aLevelFourPromptIsWithdrawnWhenTheRequesterGivesUp() async throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: cliPath())
+        process.arguments = ["run", "-s", "L4", "-r", "about to be interrupted", "--", "true"]
+        process.environment = ["MAYI_SOCKET": socket]
+        process.standardInput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        try await eventually { model.pending.count == 1 }
+        process.terminate()
+        try await eventually { model.pending.isEmpty }
+        try await eventually { model.log.last?.outcome == "withdrawn" }
+        #expect(keys.prompts.isEmpty)
     }
 
     @Test func aPromptIsWithdrawnWhenTheRequesterGivesUp() async throws {

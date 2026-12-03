@@ -37,13 +37,15 @@ private struct HeldBack: ViewModifier {
     }
 }
 
-/// Asks whether a command may use level 3 secrets, or a login may be typed
-/// into a website, laid out like a system permission prompt: icon and
+/// Asks whether a command may use level 3 or 4 secrets, or a login may be
+/// typed into a website, laid out like a system permission prompt: icon and
 /// question, the command or website, then the details.
 ///
 /// "Allow Once" is prominent but is not the default button: an approval
 /// must be a click, not a stray Return. Escape denies. The allowing buttons
-/// wait `guardDelay` after the prompt appears.
+/// wait `guardDelay` after the prompt appears. With a level 4 secret the
+/// only allowing button is "Continue with Touch ID": the system's sheet
+/// follows, and nothing is granted for the session.
 public struct ApprovalView: View {
     let prompt: PromptInfo
     let waiting: Int
@@ -61,6 +63,10 @@ public struct ApprovalView: View {
     }
 
     private var needed: [PromptSecret] { prompt.secrets.filter(\.needsApproval) }
+
+    /// Allowing leads to the level 4 check: Touch ID, an Apple Watch or the
+    /// password, for this use only.
+    private var biometric: Bool { needed.contains { $0.level == 4 } }
 
     private var site: String? { prompt.request.site }
 
@@ -150,17 +156,22 @@ public struct ApprovalView: View {
                 }
                 Spacer()
                 Group {
-                    if site != nil {
-                        Button("Allow for This Session") { onChoice(.sessionCommand) }
+                    if biometric {
+                        Button("Continue with Touch ID") { onChoice(.once) }
+                            .buttonStyle(.borderedProminent)
                     } else {
-                        Menu("Allow for This Session") {
-                            Button("This Command Only") { onChoice(.sessionCommand) }
-                            Button("Any Command") { onChoice(.sessionAny) }
+                        if site != nil {
+                            Button("Allow for This Session") { onChoice(.sessionCommand) }
+                        } else {
+                            Menu("Allow for This Session") {
+                                Button("This Command Only") { onChoice(.sessionCommand) }
+                                Button("Any Command") { onChoice(.sessionAny) }
+                            }
+                            .fixedSize()
                         }
-                        .fixedSize()
+                        Button("Allow Once") { onChoice(.once) }
+                            .buttonStyle(.borderedProminent)
                     }
-                    Button("Allow Once") { onChoice(.once) }
-                        .buttonStyle(.borderedProminent)
                 }
                 .heldBack(for: guardDelay)
             }

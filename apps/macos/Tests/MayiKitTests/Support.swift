@@ -41,7 +41,11 @@ final class TestKeys: KeyStore, @unchecked Sendable {
 }
 
 final class SilentUi: UiDelegate, @unchecked Sendable {
-    func approve(prompt: PromptInfo) -> ApprovalChoice { .deny }
+    /// Every prompt's answer, given at once.
+    let answer: ApprovalChoice
+    init(answer: ApprovalChoice = .deny) { self.answer = answer }
+
+    func approve(prompt: PromptInfo) -> ApprovalChoice { answer }
     func withdraw(runId: UInt64) {}
     func notify(notice: NoticeInfo) {}
     func paired(name: String, id: String) {}
