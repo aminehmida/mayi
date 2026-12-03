@@ -23,7 +23,7 @@ pub struct Portal {
 /// One AWS CLI profile backed by Mayi.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
-    /// The AWS CLI profile name, such as `mawaqit-production-ro`.
+    /// The AWS CLI profile name, such as `acme-production-ro`.
     pub name: String,
     /// What the AWS CLI runs for credentials.
     pub command: String,
@@ -235,25 +235,25 @@ mod tests {
     fn profile(name: &str) -> Profile {
         Profile {
             name: name.into(),
-            command: credentials_command("/opt/homebrew/bin/mayi", "mawaqit", name.trim_start_matches("mawaqit-")),
+            command: credentials_command("/opt/homebrew/bin/mayi", "acme", name.trim_start_matches("acme-")),
             region: "eu-west-3".into(),
         }
     }
 
     #[test]
     fn profiles_are_added_once_and_replaced_later() {
-        let mine = "[default]\nregion = eu-west-1\n\n[profile mawaqit-production-ro]\nregion = us-east-1\n";
-        let (text, written, skipped) = render(mine, &[profile("mawaqit-production-ro"), profile("mawaqit-production-admin")]);
-        assert_eq!(written, ["mawaqit-production-admin"]);
-        assert_eq!(skipped, ["mawaqit-production-ro"], "a profile of the owner's is left alone");
+        let mine = "[default]\nregion = eu-west-1\n\n[profile acme-production-ro]\nregion = us-east-1\n";
+        let (text, written, skipped) = render(mine, &[profile("acme-production-ro"), profile("acme-production-admin")]);
+        assert_eq!(written, ["acme-production-admin"]);
+        assert_eq!(skipped, ["acme-production-ro"], "a profile of the owner's is left alone");
         assert!(text.starts_with(mine.trim_end()));
         assert!(text.contains(
-            "[profile mawaqit-production-admin]\ncredential_process = /opt/homebrew/bin/mayi aws credentials mawaqit/production-admin\nregion = eu-west-3\n"
+            "[profile acme-production-admin]\ncredential_process = /opt/homebrew/bin/mayi aws credentials acme/production-admin\nregion = eu-west-3\n"
         ));
 
         // Written again with other profiles: Mayi's part is replaced, not added to.
-        let (again, written, _) = render(&text, &[profile("mawaqit-development-admin")]);
-        assert_eq!(written, ["mawaqit-development-admin"]);
+        let (again, written, _) = render(&text, &[profile("acme-development-admin")]);
+        assert_eq!(written, ["acme-development-admin"]);
         assert!(!again.contains("production-admin"));
         assert_eq!(again.matches(BEGIN).count(), 1);
         // And with none, Mayi's part goes away entirely.
@@ -263,13 +263,13 @@ mod tests {
 
     #[test]
     fn portals_are_read_from_the_config() {
-        let config = "[profile a]\nsso_start_url = https://mawaqit.awsapps.com/start/#/\nsso_region = eu-west-3\n\
+        let config = "[profile a]\nsso_start_url = https://acme.awsapps.com/start/#/\nsso_region = eu-west-3\n\
                       [sso-session stint]\nsso_start_url = https://stint.awsapps.com/start\nsso_region = eu-west-1\n\
                       [profile plain]\nregion = eu-west-1\n";
         assert_eq!(
             config_portals(config),
             [
-                Portal { start_url: "https://mawaqit.awsapps.com/start".into(), region: "eu-west-3".into() },
+                Portal { start_url: "https://acme.awsapps.com/start".into(), region: "eu-west-3".into() },
                 Portal { start_url: "https://stint.awsapps.com/start".into(), region: "eu-west-1".into() },
             ]
         );

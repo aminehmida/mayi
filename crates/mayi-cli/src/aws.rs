@@ -195,12 +195,12 @@ mod tests {
 
     #[test]
     fn targets_and_bindings() {
-        assert_eq!(split_target("mawaqit/production-ro").unwrap(), ("mawaqit", "production-ro"));
-        for bad in ["mawaqit", "/ro", "mawaqit/", "a/b/c"] {
+        assert_eq!(split_target("acme/production-ro").unwrap(), ("acme", "production-ro"));
+        for bad in ["acme", "/ro", "acme/", "a/b/c"] {
             assert!(split_target(bad).is_err(), "{bad}");
         }
-        let b = bindings("mawaqit/production-ro").unwrap();
+        let b = bindings("acme/production-ro").unwrap();
         assert_eq!(b.len(), 3);
-        assert_eq!(b[0], Binding { env: "AWS_ACCESS_KEY_ID".into(), item: "mawaqit".into(), field: "production-ro/access_key_id".into() });
+        assert_eq!(b[0], Binding { env: "AWS_ACCESS_KEY_ID".into(), item: "acme".into(), field: "production-ro/access_key_id".into() });
     }
 }

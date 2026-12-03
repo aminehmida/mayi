@@ -173,7 +173,7 @@ struct Plan<'a> {
 }
 
 impl Plan<'_> {
-    /// The secret as the owner knows it: `mawaqit/production-ro` for a
+    /// The secret as the owner knows it: `acme/production-ro` for a
     /// profile.
     fn shown(&self) -> String {
         match &self.profile {
@@ -755,7 +755,7 @@ mod tests {
         }
 
         fn sign_in(&self, needed: &SignInNeeded) -> bool {
-            assert_eq!(needed.start_url, "https://mawaqit.awsapps.com/start");
+            assert_eq!(needed.start_url, "https://acme.awsapps.com/start");
             self.sign_ins.fetch_add(1, Ordering::SeqCst);
             match &*lock(&self.revive) {
                 Some(api) => {
@@ -829,20 +829,20 @@ mod tests {
         Fixture { broker, ui, biometric_ok, biometric_checks, _dir: dir }
     }
 
-    /// A vault with the AWS sign-in `mawaqit`: `production-ro` at level 1,
+    /// A vault with the AWS sign-in `acme`: `production-ro` at level 1,
     /// `development-admin` at 3, `production-admin` at 4. `access_lifetime`
     /// is how long AWS's access tokens last.
     fn aws_fixture(access_lifetime: u64) -> (Fixture, Arc<FakeAws>) {
         let f = fixture();
         let api = Arc::new(FakeAws::default());
         *api.access_lifetime.lock().unwrap() = access_lifetime;
-        let sign_in = aws::SignIn::start(api.as_ref(), "https://mawaqit.awsapps.com/start", "eu-west-3").unwrap();
+        let sign_in = aws::SignIn::start(api.as_ref(), "https://acme.awsapps.com/start", "eu-west-3").unwrap();
         let session = sign_in.wait(api.as_ref(), &std::sync::atomic::AtomicBool::new(false)).unwrap();
         let profiles = aws::suggest_profiles(&session.accounts(api.as_ref()).unwrap());
         let aws = AwsSignIn { start_url: session.start_url.clone(), region: session.region.clone(), profiles };
         let Fixture { broker, ui, biometric_ok, biometric_checks, _dir } = f;
         let vault = broker.vault;
-        vault.put_aws("mawaqit", aws, session.values(), vec![]).unwrap();
+        vault.put_aws("acme", aws, session.values(), vec![]).unwrap();
         let broker = Broker::with_aws(vault, ui.clone(), Rules::default(), api.clone());
         (Fixture { broker, ui, biometric_ok, biometric_checks, _dir }, api)
     }
@@ -851,7 +851,7 @@ mod tests {
         RunRequest {
             bindings: [("AWS_ACCESS_KEY_ID", "access_key_id"), ("AWS_SECRET_ACCESS_KEY", "secret_access_key")]
                 .iter()
-                .map(|(env, field)| Binding { env: env.to_string(), item: "mawaqit".into(), field: format!("{profile}/{field}") })
+                .map(|(env, field)| Binding { env: env.to_string(), item: "acme".into(), field: format!("{profile}/{field}") })
                 .collect(),
             argv: command.split(' ').map(String::from).collect(),
             reason: "testing".into(),
@@ -938,9 +938,9 @@ mod tests {
 
         // Read-only: silent, logged under the profile's name.
         let env = released(f.broker.run(&aws_request("production-ro", "aws s3 ls", "s"), &local()));
-        assert!(env["AWS_ACCESS_KEY_ID"].contains("136728947610ro"));
+        assert!(env["AWS_ACCESS_KEY_ID"].contains("123456789012ro"));
         assert_eq!(f.ui.prompts.load(Ordering::SeqCst), 0);
-        assert_eq!(f.broker.vault().audit_tail(1).unwrap()[0].secrets[0].name, "mawaqit/production-ro");
+        assert_eq!(f.broker.vault().audit_tail(1).unwrap()[0].secrets[0].name, "acme/production-ro");
 
         // Level 3: asked; an approval for the session covers the same command.
         assert_eq!(denied(f.broker.run(&aws_request("development-admin", "aws s3 rm x", "s"), &local())), "denied by the user");
@@ -952,7 +952,7 @@ mod tests {
         // Level 4: the fingerprint, whatever was approved for other profiles.
         assert_eq!(checks(), before);
         let env = released(f.broker.run(&aws_request("production-admin", "aws s3 rm x", "s"), &local()));
-        assert!(env["AWS_ACCESS_KEY_ID"].contains("136728947610admin"));
+        assert!(env["AWS_ACCESS_KEY_ID"].contains("123456789012admin"));
         assert_eq!(checks(), before + 1);
         released(f.broker.run(&aws_request("production-admin", "aws s3 rm x", "s"), &local()));
         assert_eq!(checks(), before + 1, "the same command again within minutes");
@@ -987,11 +987,11 @@ mod tests {
     fn a_replaced_aws_refresh_token_is_kept_in_the_vault() {
         let (f, api) = aws_fixture(0);
         api.rotate.store(true, Ordering::SeqCst);
-        let before = f.broker.vault().meta("mawaqit").unwrap();
+        let before = f.broker.vault().meta("acme").unwrap();
         let stored = |m: &ItemMeta| f.broker.vault().reveal(&[m], "").unwrap().remove(0);
         let old = stored(&before);
         released(f.broker.run(&aws_request("production-ro", "aws s3 ls", "s"), &local()));
-        let after = f.broker.vault().meta("mawaqit").unwrap();
+        let after = f.broker.vault().meta("acme").unwrap();
         assert!(after.version > before.version);
         assert_ne!(stored(&after)["refresh_token"], old["refresh_token"]);
         assert_eq!(after.aws, before.aws, "profiles untouched");

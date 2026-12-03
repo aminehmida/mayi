@@ -158,7 +158,7 @@ enum Cmd {
 enum AwsCmd {
     /// Add an AWS CLI profile for each profile of your AWS sign-ins in Mayi
     ///
-    /// Each is named NAME-PROFILE (`aws --profile mawaqit-production-ro`) and
+    /// Each is named NAME-PROFILE (`aws --profile acme-production-ro`) and
     /// gets its credentials from Mayi, asking according to the profile's
     /// level. Also removes the sign-ins the AWS CLI saved in plain files for
     /// the same portals, which any program could read.

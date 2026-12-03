@@ -845,12 +845,12 @@ pub mod fake {
         }
 
         fn list_accounts(&self, _region: &str, _token: &str) -> Result<Vec<(String, String)>, AwsError> {
-            Ok(vec![("136728947610".into(), "production".into()), ("275854128200".into(), "development".into())])
+            Ok(vec![("123456789012".into(), "production".into()), ("210987654321".into(), "development".into())])
         }
 
         fn list_account_roles(&self, _region: &str, _token: &str, account_id: &str) -> Result<Vec<String>, AwsError> {
             Ok(match account_id {
-                "136728947610" => vec!["admin".into(), "ro".into()],
+                "123456789012" => vec!["admin".into(), "ro".into()],
                 _ => vec!["admin".into()],
             })
         }
@@ -877,8 +877,8 @@ mod tests {
     use crate::model::{AwsSignIn, Destination, Source};
 
     fn signed_in(api: &FakeAws) -> Session {
-        let sign_in = SignIn::start(api, "https://mawaqit.awsapps.com/start/#/", "eu-west-3").unwrap();
-        assert_eq!(sign_in.start_url, "https://mawaqit.awsapps.com/start");
+        let sign_in = SignIn::start(api, "https://acme.awsapps.com/start/#/", "eu-west-3").unwrap();
+        assert_eq!(sign_in.start_url, "https://acme.awsapps.com/start");
         assert_eq!(sign_in.user_code(), "ABCD-EFGH");
         sign_in.wait(api, &AtomicBool::new(false)).unwrap()
     }
@@ -886,7 +886,7 @@ mod tests {
     fn meta(profiles: Vec<AwsProfile>) -> ItemMeta {
         ItemMeta {
             id: "aws1".into(),
-            name: "mawaqit".into(),
+            name: "acme".into(),
             level: Level::Log,
             allow: vec![],
             max_grant_secs: 600,
@@ -896,7 +896,7 @@ mod tests {
             sites: vec![],
             tags: vec![],
             rotate: vec![],
-            aws: Some(AwsSignIn { start_url: "https://mawaqit.awsapps.com/start".into(), region: "eu-west-3".into(), profiles }),
+            aws: Some(AwsSignIn { start_url: "https://acme.awsapps.com/start".into(), region: "eu-west-3".into(), profiles }),
             unknown_fields: Default::default(),
             version: 1,
         }
@@ -913,7 +913,7 @@ mod tests {
         assert!(normalize_start_url("http://x.awsapps.com/start").is_err());
         assert!(normalize_start_url("https:///start").is_err());
 
-        let accounts = vec![Account { id: "136728947610".into(), name: "production".into(), roles: vec!["admin".into()] }];
+        let accounts = vec![Account { id: "123456789012".into(), name: "production".into(), roles: vec!["admin".into()] }];
         let mut profiles = suggest_profiles(&accounts);
         assert!(check_profiles(&profiles).is_ok());
         profiles[0].name = "prod/admin".into();
@@ -923,9 +923,9 @@ mod tests {
     #[test]
     fn suggested_profiles_follow_the_roles() {
         let accounts = vec![
-            Account { id: "275854128200".into(), name: "development".into(), roles: vec!["admin".into()] },
-            Account { id: "540883426206".into(), name: "preprod".into(), roles: vec!["admin".into()] },
-            Account { id: "136728947610".into(), name: "production".into(), roles: vec!["admin".into(), "ro".into()] },
+            Account { id: "210987654321".into(), name: "development".into(), roles: vec!["admin".into()] },
+            Account { id: "345678901234".into(), name: "preprod".into(), roles: vec!["admin".into()] },
+            Account { id: "123456789012".into(), name: "production".into(), roles: vec!["admin".into(), "ro".into()] },
             Account { id: "111111111111".into(), name: "Prod EU".into(), roles: vec!["ReadOnlyAccess".into(), "PowerUserAccess".into()] },
         ];
         let got: Vec<(String, Level)> = suggest_profiles(&accounts).into_iter().map(|p| (p.name, p.level)).collect();
@@ -974,7 +974,7 @@ mod tests {
         let now = now_secs();
 
         let ro = release(&provider, &meta, &stored, &["production-ro/access_key_id", "production-ro/expiration"], now).unwrap();
-        assert!(ro.values["production-ro/access_key_id"].contains("136728947610ro"));
+        assert!(ro.values["production-ro/access_key_id"].contains("123456789012ro"));
         assert!(ro.values["production-ro/expiration"].ends_with('Z'));
         assert!(ro.store.is_none());
         release(&provider, &meta, &stored, &["production-ro/access_key_id"], now).unwrap();
