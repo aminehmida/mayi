@@ -602,7 +602,7 @@ pub fn ask(request: &RunRequest, remote_only: bool, wait: Duration, timeout: Dur
             // A device that dropped the request on its own (it lost track of
             // the connection, say while the phone slept) has not answered:
             // ask it again rather than end the request.
-            Ok(Event::Reply(idx, Some(ServerMsg::Denied { reason }))) if withdrawn(&reason) => {
+            Ok(Event::Reply(idx, Some(ServerMsg::Denied { reason, .. }))) if withdrawn(&reason) => {
                 if let Some(conn) = search.slots[idx].conn.take() {
                     conn.closer.close();
                 }

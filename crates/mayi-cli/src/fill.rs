@@ -8,12 +8,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use mayi_proto::site::{self, Origin};
-use mayi_proto::{write_frame, Binding, ClientMsg, RunRequest, SecretInfo, ServerMsg, FIELD_PASSWORD, FIELD_TOTP, FIELD_USERNAME};
+use mayi_proto::{
+    names, write_frame, Binding, ClientMsg, RunRequest, SecretInfo, ServerMsg, FIELD_PASSWORD, FIELD_TOTP, FIELD_USERNAME,
+};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
 use crate::cdp::{self, Endpoint, Session, Tab};
-use crate::{reach, replies, requester_identity, Channel, Failure, Patience, EXIT_DENIED, EXIT_UNAVAILABLE, EXIT_USAGE};
+use crate::{
+    check_reason, reach, refused, replies, requester_identity, Channel, Failure, Patience, EXIT_DENIED, EXIT_UNAVAILABLE,
+    EXIT_USAGE,
+};
 
 /// The page cannot be filled: no sign-in field, the wrong site, a form Mayi
 /// refuses, or a page that changed under it.
@@ -220,19 +225,27 @@ fn press_enter(session: &mut Session) -> Result<(), String> {
 }
 
 pub fn fill(args: FillArgs) -> Result<u8, Failure> {
+    check_reason(&args.reason)?;
     // Any device can say what the login is for; the sign-in itself is
     // asked of all of them below.
-    let login = {
+    let secrets = {
         let Channel { reader, mut writer } = reach::any(args.remote, args.patience.wait)?;
         write_frame(&mut writer, &ClientMsg::List)
             .map_err(|e| (EXIT_UNAVAILABLE, format!("vault device connection lost: {e}")))?;
         match replies(reader).recv_timeout(Duration::from_secs(10)) {
-            Ok(ServerMsg::Secrets { secrets }) => secrets.into_iter().find(|s| s.name == args.login),
+            Ok(ServerMsg::Secrets { secrets }) => secrets,
             Ok(ServerMsg::Error { message }) => return Err((EXIT_UNAVAILABLE, message)),
             _ => return Err((EXIT_UNAVAILABLE, "no usable reply from the vault device".into())),
         }
     };
-    let login = login.ok_or((EXIT_USAGE, format!("no secret named {} (see `mayi list`)", args.login)))?;
+    let Some(login) = secrets.iter().find(|s| s.name == args.login).cloned() else {
+        let logins = secrets.iter().filter(|s| s.login).map(|s| s.name.as_str());
+        let hint = match names::closest(&args.login, logins) {
+            Some(near) => format!("did you mean {near}? see `mayi list`"),
+            None => "see `mayi list`".into(),
+        };
+        return Err((EXIT_USAGE, format!("no secret named {} ({hint})", args.login)));
+    };
     if !login.login {
         return Err((
             EXIT_USAGE,
@@ -308,7 +321,7 @@ pub fn fill(args: FillArgs) -> Result<u8, Failure> {
         reach::ask(&request, args.remote, args.patience.wait, args.patience.timeout)?;
     let values: Zeroizing<Vec<(String, Zeroizing<String>)>> = match reply {
         ServerMsg::Released { env, .. } => Zeroizing::new(env.into_iter().map(|(k, v)| (k, Zeroizing::new(v))).collect()),
-        ServerMsg::Denied { reason } => return Err((EXIT_DENIED, format!("denied: {reason}"))),
+        ServerMsg::Denied { reason, kind } => return Err(refused(kind, reason)),
         _ => return Err((EXIT_UNAVAILABLE, "unexpected reply from the vault device".into())),
     };
 

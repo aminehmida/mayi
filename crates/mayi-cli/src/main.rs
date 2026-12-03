@@ -22,7 +22,9 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use mayi_proto::noise::{self, PairingToken, MODE_PAIRING};
-use mayi_proto::{read_frame, write_frame, Binding, ClientMsg, RunRequest, SecretInfo, ServerMsg, DEFAULT_FIELD};
+use mayi_proto::{
+    read_frame, write_frame, Binding, ClientMsg, RefusalKind, RunRequest, SecretInfo, ServerMsg, DEFAULT_FIELD,
+};
 
 use config::{Config, Device};
 use mask::Masker;
@@ -205,6 +207,30 @@ fn parse_binding(spec: &str) -> Result<Binding, String> {
     Ok(Binding { env: env.into(), item: item.into(), field: field.into() })
 }
 
+/// The reason the owner reads before deciding: none is refused here, before
+/// any device is asked.
+fn check_reason(reason: &str) -> Result<(), Failure> {
+    if reason.trim().is_empty() {
+        return Err((
+            EXIT_USAGE,
+            "a reason is required: say with -r, in one sentence, what you are doing and why it needs the secret".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// A device's refusal as mayi's exit code and message. Only a denial is
+/// final; a device too old to say which kind sends none, read as a denial.
+fn refused(kind: RefusalKind, reason: String) -> Failure {
+    match kind {
+        RefusalKind::Invalid => (EXIT_USAGE, reason),
+        RefusalKind::Unavailable => (EXIT_UNAVAILABLE, reason),
+        // "denied by the user" says it already.
+        RefusalKind::Denied if reason.starts_with("denied") => (EXIT_DENIED, reason),
+        RefusalKind::Denied => (EXIT_DENIED, format!("denied: {reason}")),
+    }
+}
+
 fn hostname() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: the buffer is valid for its length and gethostname NUL-terminates
@@ -286,6 +312,7 @@ fn run(
     remote: bool,
     command: Vec<String>,
 ) -> Result<u8, Failure> {
+    check_reason(&reason)?;
     let mut bindings = secrets
         .iter()
         .map(|s| parse_binding(s))
@@ -321,7 +348,7 @@ fn run(
         reach::ask(&request, remote, patience.wait, patience.timeout)?;
     let env = match reply {
         ServerMsg::Released { env, .. } => env,
-        ServerMsg::Denied { reason } => return Err((EXIT_DENIED, format!("denied: {reason}"))),
+        ServerMsg::Denied { reason, kind } => return Err(refused(kind, reason)),
         _ => return Err((EXIT_UNAVAILABLE, "unexpected reply from the vault device".into())),
     };
 

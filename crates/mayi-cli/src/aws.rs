@@ -12,7 +12,7 @@ use std::path::Path;
 use mayi_proto::awscli::{self, Profile};
 use mayi_proto::{write_frame, Binding, ClientMsg, RunRequest, ServerMsg};
 
-use crate::{reach, session, Failure, Patience, EXIT_DENIED, EXIT_UNAVAILABLE, EXIT_USAGE};
+use crate::{reach, refused, session, Failure, Patience, EXIT_UNAVAILABLE, EXIT_USAGE};
 
 /// What `credential_process` must print, keyed by the binding that fetches it.
 const OUTPUT: [(&str, &str); 4] = [
@@ -99,7 +99,7 @@ pub fn credentials(target: &str, patience: Patience, remote: bool) -> Result<u8,
     let reach::Answer { reply, mut writer, .. } = reach::ask(&request, remote, patience.wait, patience.timeout)?;
     let env = match reply {
         ServerMsg::Released { env, .. } => env,
-        ServerMsg::Denied { reason } => return Err((EXIT_DENIED, format!("denied: {reason}"))),
+        ServerMsg::Denied { reason, kind } => return Err(refused(kind, reason)),
         _ => return Err((EXIT_UNAVAILABLE, "unexpected reply from the vault device".into())),
     };
     let fields: Vec<String> = OUTPUT

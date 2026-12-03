@@ -24,7 +24,7 @@ Device to requester:
 | `type` | Fields | Meaning |
 |---|---|---|
 | `released` | `run_id`, `env` | The values to inject, by environment variable. |
-| `denied` | `reason` | The request was refused. |
+| `denied` | `reason`, optional `kind` | The request was not released; `kind` says why (see [Refusals](#refusals)). |
 | `secrets` | `secrets` | Reply to `list`, for each secret the requester's ACL allows: name, level, field names, for a login `login: true` and its `sites`, and for an AWS sign-in `aws` (its `start_url`, `region` and `profiles`, each with `name`, `level`, `account_id`, `account_name` and `role`). Never contains a value. |
 | `stop` | | The user pressed Stop: kill the command. |
 | `paired` | `device` | Pairing succeeded; `device` is the vault device's name. |
@@ -50,6 +50,29 @@ the command with `argv[0]` as given, only when `argv[0]` is a bare name and
 `program` is outside temporary folders. Without `program` (requesters before
 alpha.9) the command is matched as given.
 
+### Refusals
+
+A `denied` carries a `kind`, decided where the request failed, so that the
+requester can tell a final answer from a mistake it can fix or a failure
+that may pass:
+
+| `kind` | When | `mayi` exits |
+|---|---|---|
+| `denied` | The owner said no, a biometric check failed, or the rules forbid it: the requester's ACL, a page that is not one of the login's websites, or plain http. | 77 |
+| `invalid` | The request cannot work: no secret or field of that name, no reason, no command or no secrets, a login named in a command `run`, a sign-in naming a secret that is not a login or more than one login, an AWS profile the sign-in does not have. | 64 |
+| `unavailable` | The device could not do it now: its audit log could not be written, its keys or vault failed, AWS could not be reached or answered an error, the AWS sign-in ended and the owner did not sign in again, or the secret was made by a newer version of Mayi. | 69 |
+
+`reason` is what the requester shows. For some refusals it ends with advice
+in parentheses that the audit log leaves out: ``no secret named GH_TOKN (did
+you mean GH_TOKEN? see `mayi list`)`` is logged as `denied: no secret named
+GH_TOKN`. A suggested name is one the requester's ACL allows, never another.
+The audit log keeps writing every refusal as `denied: …`, whatever its kind.
+
+`kind` is absent from devices older than it; a requester takes a missing
+`kind`, or one it does not know, as `denied`, which is what every refusal
+meant before. A requester older than `kind` ignores the field and treats
+every refusal as a denial, as it always did.
+
 ### AWS sign-ins
 
 A binding for an AWS sign-in names a profile and a field: `field` is
@@ -71,8 +94,9 @@ login are `username`, `password` and `totp`.
 
 The device refuses, before asking anyone, a sign-in whose origin is not
 https (plain http is accepted for `localhost`, `*.localhost`, `127.0.0.1`
-and `[::1]` only) or does not match one of the login's sites; a sign-in that
-names a secret that is not a login; and a command `run` that names a login.
+and `[::1]` only) or does not match one of the login's sites (kind
+`denied`); a sign-in that names a secret that is not a login; and a command
+`run` that names a login (both `invalid`).
 For `totp` the device returns the current code, never the key. Grants for a
 sign-in are keyed on the login, the session and `sign in to <origin>`, and
 an "allow once" also covers the next two minutes of the same sign-in.
@@ -165,9 +189,10 @@ names it, or shares one of its tags (tags compare without case).
   with `enrol_local`, uses that device's `agents` ACL, kept in the device's
   member record. A device sets it to `all` the first time it serves its
   socket.
-- A `run` that names a secret outside the ACL is answered `denied` with
-  `NAME is not in this machine's ACL` before levels are considered and
-  without asking anyone. It is logged with outcome `denied: …`.
+- A `run` that names a secret outside the ACL is answered `denied` (kind
+  `denied`) with `NAME is not in this machine's ACL` before levels are
+  considered and without asking anyone. It is logged with outcome
+  `denied: …`.
 - `list` returns only the secrets the ACL allows.
 
 ACLs live in requester and member records, so they sync like any other change

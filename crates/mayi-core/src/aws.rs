@@ -776,6 +776,9 @@ pub mod fake {
         pub access_lifetime: Mutex<u64>,
         /// When true, AWS hands out a new refresh token on each refresh.
         pub rotate: AtomicBool,
+        /// When true, fetching credentials fails as if AWS could not be
+        /// reached.
+        pub unreachable: AtomicBool,
     }
 
     impl Default for FakeAws {
@@ -787,6 +790,7 @@ pub mod fake {
                 session_alive: AtomicBool::new(true),
                 access_lifetime: Mutex::new(3600),
                 rotate: AtomicBool::new(false),
+                unreachable: AtomicBool::new(false),
             }
         }
     }
@@ -858,6 +862,9 @@ pub mod fake {
         fn get_role_credentials(&self, _region: &str, token: &str, account_id: &str, role: &str) -> Result<RoleCredentials, AwsError> {
             if token.is_empty() {
                 return Err(AwsError::SignInNeeded("UnauthorizedException".into()));
+            }
+            if self.unreachable.load(Ordering::SeqCst) {
+                return Err(AwsError::Failed("could not reach AWS: connection timed out".into()));
             }
             let n = self.credential_calls.fetch_add(1, Ordering::SeqCst) + 1;
             Ok(RoleCredentials {

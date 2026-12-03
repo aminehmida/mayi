@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mayi_proto::site::{self, Origin};
-use mayi_proto::{AwsInfo, ProfileInfo, RunRequest, SecretInfo};
+use mayi_proto::{names, AwsInfo, ProfileInfo, RefusalKind, RunRequest, SecretInfo};
 use zeroize::Zeroizing;
 
 use crate::aws::{self, AwsProvider};
@@ -126,7 +126,44 @@ pub enum Outcome {
         run_id: u64,
         env: BTreeMap<String, Zeroizing<String>>,
     },
-    Denied(String),
+    Denied(Refused),
+}
+
+/// Why a request was not released, sorted where it happens so the requester
+/// can tell a denial from a mistake of its own or a failure that may pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    pub kind: RefusalKind,
+    /// What the audit log records, after `denied: `.
+    pub reason: String,
+    /// What the requester can do about it; only the requester is told.
+    pub hint: Option<String>,
+}
+
+impl Refused {
+    pub fn denied(reason: impl Into<String>) -> Self {
+        Self { kind: RefusalKind::Denied, reason: reason.into(), hint: None }
+    }
+
+    pub fn invalid(reason: impl Into<String>) -> Self {
+        Self { kind: RefusalKind::Invalid, reason: reason.into(), hint: None }
+    }
+
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        Self { kind: RefusalKind::Unavailable, reason: reason.into(), hint: None }
+    }
+
+    fn with_hint(self, hint: impl Into<String>) -> Self {
+        Self { hint: Some(hint.into()), ..self }
+    }
+
+    /// The reason and its hint, as the requester is told them.
+    pub fn message(&self) -> String {
+        match &self.hint {
+            Some(hint) => format!("{} ({hint})", self.reason),
+            None => self.reason.clone(),
+        }
+    }
 }
 
 pub struct Broker {
@@ -302,14 +339,15 @@ impl Broker {
 
     /// Runs a biometric check for `run_id`, so that withdrawing the run
     /// takes it down. A run already withdrawn is not asked at all.
-    fn biometric<T>(&self, run_id: u64, check: impl FnOnce() -> crate::Result<T>) -> Result<T, String> {
+    fn biometric<T>(&self, run_id: u64, check: impl FnOnce() -> crate::Result<T>) -> Result<T, Refused> {
         *lock(&self.biometric_run) = Some(run_id);
         let result = if lock(&self.withdrawn).contains(&run_id) {
-            Err(WITHDRAWN.to_string())
+            Err(Refused::denied(WITHDRAWN))
         } else {
             check().map_err(|e| match e {
-                Error::BiometricDenied => "biometric check failed or was cancelled".to_string(),
-                other => other.to_string(),
+                Error::BiometricDenied => Refused::denied("biometric check failed or was cancelled"),
+                // The keys or the vault failed, not the owner's answer.
+                other => Refused::unavailable(other.to_string()),
             })
         };
         *lock(&self.biometric_run) = None;
@@ -348,24 +386,36 @@ impl Broker {
         if withdrawn {
             // Even if the user answered in the same instant, nobody is left
             // to receive the secret.
-            result = Err(WITHDRAWN.into());
+            result = Err(Refused::denied(WITHDRAWN));
         }
         entry.outcome = match &result {
             // Not refused: answered on another device, or no longer waited for.
             _ if withdrawn => "withdrawn".into(),
             Ok(_) => "released".into(),
-            Err(reason) => format!("denied: {reason}"),
+            Err(refused) => format!("denied: {}", refused.reason),
         };
         if let Err(e) = self.audit(&entry) {
-            result = Err(format!("could not write the audit log: {e}"));
+            result = Err(Refused::unavailable(format!("could not write the audit log: {e}")));
         }
         match result {
             Ok(env) => Outcome::Released { run_id, env },
-            Err(reason) => {
+            Err(refused) => {
                 lock(&self.active).remove(&run_id);
-                Outcome::Denied(reason)
+                Outcome::Denied(refused)
             }
         }
+    }
+
+    /// A secret that does not exist, with the one the requester may have
+    /// meant among those it may use: never a name its ACL hides.
+    fn unknown(&self, name: &str, requester: &Requester) -> Refused {
+        let usable: Vec<String> =
+            self.vault.list().unwrap_or_default().into_iter().filter(|m| requester.acl.allows(m)).map(|m| m.name).collect();
+        let hint = match names::closest(name, usable.iter().map(String::as_str)) {
+            Some(near) => format!("did you mean {near}? see `mayi list`"),
+            None => "see `mayi list`".into(),
+        };
+        Refused::invalid(format!("no secret named {name}")).with_hint(hint)
     }
 
     fn decide_and_reveal(
@@ -374,19 +424,21 @@ impl Broker {
         request: &RunRequest,
         requester: &Requester,
         entry: &mut AuditEntry,
-    ) -> Result<BTreeMap<String, Zeroizing<String>>, String> {
+    ) -> Result<BTreeMap<String, Zeroizing<String>>, Refused> {
         // A sign-in types one login into a page; anything else runs a command.
-        let site = request.site.as_deref().map(Origin::parse).transpose()?;
+        // A page Mayi does not type into (plain http, say) is refused, as a
+        // login's other websites are below.
+        let site = request.site.as_deref().map(Origin::parse).transpose().map_err(Refused::denied)?;
         match &site {
-            None if request.argv.is_empty() => return Err("no command given".into()),
-            Some(_) if !request.argv.is_empty() => return Err("a sign-in cannot also run a command".into()),
+            None if request.argv.is_empty() => return Err(Refused::invalid("no command given")),
+            Some(_) if !request.argv.is_empty() => return Err(Refused::invalid("a sign-in cannot also run a command")),
             _ => {}
         }
         if request.bindings.is_empty() {
-            return Err("no secrets requested".into());
+            return Err(Refused::invalid("no secrets requested"));
         }
         if request.reason.trim().is_empty() {
-            return Err("a reason is required".into());
+            return Err(Refused::invalid("a reason is required").with_hint("say with -r why the command needs it"));
         }
 
         // What grants are keyed on and allowlists matched against.
@@ -406,15 +458,21 @@ impl Broker {
             if plans.iter().any(|p| p.meta.name == binding.item) {
                 continue;
             }
-            let meta = self.vault.meta(&binding.item).map_err(|e| e.to_string())?;
+            let meta = self.vault.meta(&binding.item).map_err(|e| match e {
+                Error::NotFound(name) => self.unknown(&name, requester),
+                other => Refused::unavailable(other.to_string()),
+            })?;
             // Settled before anyone is asked: nothing outside the ACL is.
             if !requester.acl.allows(&meta) {
-                return Err(format!("{} is not in this machine's ACL", meta.name));
+                return Err(Refused::denied(format!("{} is not in this machine's ACL", meta.name)));
             }
-            // Refused before anyone is asked: this device could not release it.
-            let provider = self.provider(&meta)?;
+            // Refused before anyone is asked: this device could not release
+            // it, until it runs a newer Mayi.
+            let provider = self.provider(&meta).map_err(Refused::unavailable)?;
             let profile = match meta.source {
-                Source::AwsSso => Some(aws::requested_profile(&meta, &fields_of(&meta.name))?.clone()),
+                Source::AwsSso => {
+                    Some(aws::requested_profile(&meta, &fields_of(&meta.name)).map_err(Refused::invalid)?.clone())
+                }
                 _ => None,
             };
             let base = profile.as_ref().map_or(meta.level, |p| p.level);
@@ -434,25 +492,26 @@ impl Broker {
             let name = &plan.meta.name;
             match (&site, &plan.meta.destination) {
                 (None, Destination::Website) => {
-                    return Err(format!(
+                    return Err(Refused::invalid(format!(
                         "{name} is a login: it can only be typed into its website, with `mayi fill`"
-                    ))
+                    )))
                 }
-                (Some(_), Destination::Command) => return Err(format!("{name} is not a login")),
+                (Some(_), Destination::Command) => return Err(Refused::invalid(format!("{name} is not a login"))),
                 (Some(origin), Destination::Website) if !site::matches_any(&plan.meta.sites, origin) => {
-                    return Err(format!("{name} is for {}, not {origin}", plan.meta.sites.join(", ")))
+                    return Err(Refused::denied(format!("{name} is for {}, not {origin}", plan.meta.sites.join(", "))))
                 }
                 _ => {}
             }
         }
         if site.is_some() && plans.len() > 1 {
-            return Err("a sign-in uses one login".into());
+            return Err(Refused::invalid("a sign-in uses one login"));
         }
         for binding in &request.bindings {
             let plan = plans.iter().find(|p| p.meta.name == binding.item).expect("planned above");
             // An AWS sign-in's fields were checked with its profile.
             if plan.profile.is_none() && !plan.meta.fields.contains(&binding.field) {
-                return Err(format!("secret {} has no field {}", binding.item, binding.field));
+                return Err(Refused::invalid(format!("secret {} has no field {}", binding.item, binding.field))
+                    .with_hint(format!("it has: {}", plan.meta.fields.join(", "))));
             }
         }
         entry.secrets = plans
@@ -489,7 +548,7 @@ impl Broker {
             };
             match self.ui.approve(&prompt) {
                 Approval::Allow(s) => scope = s,
-                Approval::Deny => return Err("denied by the user".into()),
+                Approval::Deny => return Err(Refused::denied("denied by the user")),
             }
         }
 
@@ -541,7 +600,7 @@ impl Broker {
         for plan in &plans {
             let name = plan.meta.name.as_str();
             let fields = fields_of(name);
-            let stored = values.get(name).ok_or_else(|| format!("{name} could not be opened"))?;
+            let stored = values.get(name).ok_or_else(|| Refused::unavailable(format!("{name} could not be opened")))?;
             let out = self.release(run_id, request, requester, plan, stored, &fields, now_secs)?;
             released.insert(name.to_string(), out);
         }
@@ -550,7 +609,7 @@ impl Broker {
             let value = released
                 .get(binding.item.as_str())
                 .and_then(|v| v.get(&binding.field))
-                .ok_or_else(|| format!("secret {} has no field {}", binding.item, binding.field))?;
+                .ok_or_else(|| Refused::invalid(format!("secret {} has no field {}", binding.item, binding.field)))?;
             env.insert(binding.env.clone(), value.clone());
         }
 
@@ -610,7 +669,9 @@ impl Broker {
 
     /// Asks a plan's provider for its values. An AWS sign-in that ended is
     /// signed in again through the app, if the owner wants, and asked once
-    /// more; a refresh token AWS replaced is kept.
+    /// more; a refresh token AWS replaced is kept. A provider that fails
+    /// (AWS unreachable, its session ended) makes the request unavailable,
+    /// not denied: it may work later.
     #[allow(clippy::too_many_arguments)]
     fn release(
         &self,
@@ -621,7 +682,7 @@ impl Broker {
         stored: &SecretValues,
         fields: &[&str],
         now_secs: u64,
-    ) -> Result<SecretValues, String> {
+    ) -> Result<SecretValues, Refused> {
         let shown = plan.shown();
         let mut meta = plan.meta.clone();
         let mut stored = stored.clone();
@@ -648,14 +709,14 @@ impl Broker {
                         region: &aws.region,
                     };
                     if lock(&self.withdrawn).contains(&run_id) || !self.ui.sign_in(&needed) {
-                        return Err(format!("{shown}: {why}. Sign in again in Mayi, then retry"));
+                        return Err(Refused::unavailable(format!("{shown}: {why}. Sign in again in Mayi, then retry")));
                     }
                     signed_in_again = true;
                     self.aws.forget(&meta.id);
-                    meta = self.vault.meta(&meta.name).map_err(|e| e.to_string())?;
-                    stored = self.vault.reveal(&[&meta], "").map_err(|e| e.to_string())?.remove(0);
+                    meta = self.vault.meta(&meta.name).map_err(|e| Refused::unavailable(e.to_string()))?;
+                    stored = self.vault.reveal(&[&meta], "").map_err(|e| Refused::unavailable(e.to_string()))?.remove(0);
                 }
-                Err(e) => return Err(format!("{shown}: {e}")),
+                Err(e) => return Err(Refused::unavailable(format!("{shown}: {e}"))),
             }
         }
     }
@@ -974,8 +1035,9 @@ mod tests {
     fn an_ended_aws_session_is_signed_in_again_while_the_request_waits() {
         let (f, api) = aws_fixture(0);
         api.session_alive.store(false, Ordering::SeqCst);
-        let reason = denied(f.broker.run(&aws_request("production-ro", "aws s3 ls", "s"), &local()));
-        assert!(reason.contains("Sign in again in Mayi"), "{reason}");
+        let refused = refused(f.broker.run(&aws_request("production-ro", "aws s3 ls", "s"), &local()));
+        assert!(refused.reason.contains("Sign in again in Mayi"), "{refused:?}");
+        assert_eq!(refused.kind, RefusalKind::Unavailable, "not a denial: it works once signed in");
         assert_eq!(f.ui.sign_ins.load(Ordering::SeqCst), 1);
 
         *lock(&f.ui.revive) = Some(api.clone());
@@ -1062,12 +1124,21 @@ mod tests {
         released(f.broker.run(&request(&["L1"], "make", "s"), &vm));
         let asked = f.ui.prompts.load(Ordering::SeqCst);
         // One secret outside it refuses the whole request, asking no one.
-        match f.broker.run(&request(&["L1", "L2"], "make", "s"), &vm) {
-            Outcome::Denied(reason) => assert_eq!(reason, "L2 is not in this machine's ACL"),
-            Outcome::Released { .. } => panic!("released outside the ACL"),
-        }
+        assert_eq!(
+            told(f.broker.run(&request(&["L1", "L2"], "make", "s"), &vm)),
+            (RefusalKind::Denied, "L2 is not in this machine's ACL".to_string())
+        );
         assert_eq!(f.ui.prompts.load(Ordering::SeqCst), asked);
         assert_eq!(f.broker.vault().audit_tail(1).unwrap()[0].outcome, "denied: L2 is not in this machine's ACL");
+        // A near miss suggests only a name the machine may use.
+        assert_eq!(
+            told(f.broker.run(&request(&["L2_"], "make", "s"), &vm)),
+            (RefusalKind::Invalid, "no secret named L2_ (see `mayi list`)".to_string())
+        );
+        assert_eq!(
+            told(f.broker.run(&request(&["L3_"], "make", "s"), &vm)).1,
+            "no secret named L3_ (did you mean L3? see `mayi list`)"
+        );
         let listed: Vec<String> = f.broker.list(&vm).unwrap().into_iter().map(|s| s.name).collect();
         assert_eq!(listed, ["L1", "L3"]);
         assert!(f.broker.list(&Requester { acl: Acl::default(), ..vm.clone() }).unwrap().is_empty());
@@ -1077,15 +1148,26 @@ mod tests {
     fn released(outcome: Outcome) -> BTreeMap<String, Zeroizing<String>> {
         match outcome {
             Outcome::Released { env, .. } => env,
-            Outcome::Denied(reason) => panic!("denied: {reason}"),
+            Outcome::Denied(refused) => panic!("refused: {refused:?}"),
         }
     }
 
-    fn denied(outcome: Outcome) -> String {
+    fn refused(outcome: Outcome) -> Refused {
         match outcome {
-            Outcome::Denied(reason) => reason,
+            Outcome::Denied(refused) => refused,
             Outcome::Released { .. } => panic!("released"),
         }
+    }
+
+    /// Why a request was refused, as the audit log records it.
+    fn denied(outcome: Outcome) -> String {
+        refused(outcome).reason
+    }
+
+    /// The kind of a refusal and what the requester is told.
+    fn told(outcome: Outcome) -> (RefusalKind, String) {
+        let refused = refused(outcome);
+        (refused.kind, refused.message())
     }
 
     #[test]
@@ -1319,24 +1401,59 @@ mod tests {
         assert_eq!(f.ui.prompts.load(Ordering::SeqCst), 0);
     }
 
+    /// A request that cannot work is the requester's to fix: refused as
+    /// invalid, with what to do, and logged without the advice.
     #[test]
-    fn malformed_requests_are_denied() {
+    fn malformed_requests_are_invalid() {
         let f = fixture();
+        let invalid = |r: &RunRequest, message: &str| {
+            assert_eq!(told(f.broker.run(r, &local())), (RefusalKind::Invalid, message.to_string()));
+        };
         let mut no_reason = request(&["L1"], "x", "s");
         no_reason.reason = "  ".into();
-        assert_eq!(denied(f.broker.run(&no_reason, &local())), "a reason is required");
-        assert_eq!(
-            denied(f.broker.run(&request(&["NOPE"], "x", "s"), &local())),
-            "no such secret: NOPE"
-        );
+        invalid(&no_reason, "a reason is required (say with -r why the command needs it)");
+        invalid(&request(&["NOPE"], "x", "s"), "no secret named NOPE (see `mayi list`)");
+        assert_eq!(f.broker.vault().audit_tail(1).unwrap()[0].outcome, "denied: no secret named NOPE");
+        invalid(&request(&["l3_make"], "x", "s"), "no secret named l3_make (did you mean L3_MAKE? see `mayi list`)");
         let mut bad_field = request(&["L1"], "x", "s");
         bad_field.bindings[0].field = "missing".into();
-        assert_eq!(
-            denied(f.broker.run(&bad_field, &local())),
-            "secret L1 has no field missing"
-        );
+        invalid(&bad_field, "secret L1 has no field missing (it has: value)");
+        assert_eq!(f.broker.vault().audit_tail(1).unwrap()[0].outcome, "denied: secret L1 has no field missing");
         let mut no_command = request(&["L1"], "x", "s");
         no_command.argv.clear();
-        assert_eq!(denied(f.broker.run(&no_command, &local())), "no command given");
+        invalid(&no_command, "no command given");
+        invalid(&request(&["GH"], "env", "s"), "GH is a login: it can only be typed into its website, with `mayi fill`");
+        assert_eq!(f.ui.prompts.load(Ordering::SeqCst), 0, "nobody was asked");
+    }
+
+    /// What the owner or the rules decided is a denial; what failed on the
+    /// device's side, and may work later, is not.
+    #[test]
+    fn refusals_say_whether_they_are_final() {
+        let f = fixture();
+        assert_eq!(told(f.broker.run(&request(&["L3"], "x", "s"), &local())), (RefusalKind::Denied, "denied by the user".into()));
+        f.biometric_ok.store(false, Ordering::SeqCst);
+        assert_eq!(
+            told(f.broker.run(&request(&["L4"], "x", "s"), &local())),
+            (RefusalKind::Denied, "biometric check failed or was cancelled".into())
+        );
+        let reason = refused(f.broker.run(&sign_in("GH", "https://evil.example", &["password"], "s"), &local()));
+        assert_eq!(reason.kind, RefusalKind::Denied, "a login's websites are a rule: {reason:?}");
+
+        let mut meta = f.broker.vault().meta("L1").unwrap();
+        meta.source = Source::Other("gcloud".into());
+        f.broker.vault().write_meta(meta).unwrap();
+        assert_eq!(refused(f.broker.run(&request(&["L1"], "x", "s"), &local())).kind, RefusalKind::Unavailable);
+
+        let (f, api) = aws_fixture(3600);
+        api.unreachable.store(true, Ordering::SeqCst);
+        let (kind, message) = told(f.broker.run(&aws_request("production-ro", "aws s3 ls", "s"), &local()));
+        assert_eq!((kind, message.as_str()), (RefusalKind::Unavailable, "acme/production-ro: could not reach AWS: connection timed out"));
+        api.unreachable.store(false, Ordering::SeqCst);
+        released(f.broker.run(&aws_request("production-ro", "aws s3 ls", "s"), &local()));
+        assert_eq!(
+            told(f.broker.run(&aws_request("staging-ro", "aws s3 ls", "s"), &local())),
+            (RefusalKind::Invalid, "acme has no profile \"staging-ro\" (it has: development-admin, production-admin, production-ro)".into())
+        );
     }
 }

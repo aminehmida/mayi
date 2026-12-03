@@ -4,6 +4,7 @@
 //! travel over the local unix socket and inside a Noise tunnel (see [`noise`]).
 
 pub mod awscli;
+pub mod names;
 pub mod noise;
 pub mod program;
 pub mod site;
@@ -95,6 +96,9 @@ pub enum ServerMsg {
     },
     Denied {
         reason: String,
+        /// Absent from older devices, which meant a denial.
+        #[serde(default)]
+        kind: RefusalKind,
     },
     Secrets {
         secrets: Vec<SecretInfo>,
@@ -119,6 +123,28 @@ pub enum ServerMsg {
     Error {
         message: String,
     },
+}
+
+/// Why a device did not release a request, which decides what the requester
+/// does next: a denial is final, an invalid request is its own to fix, and
+/// an unavailable one may work later.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefusalKind {
+    /// The request itself is wrong: a secret or field that does not exist,
+    /// no reason, a login given to a command.
+    Invalid,
+    /// The device could not do it now: its audit log could not be written,
+    /// AWS could not be reached or its session ended, or the secret needs a
+    /// newer version of Mayi on that device.
+    Unavailable,
+    /// The owner said no, a fingerprint check failed, or the rules forbid it
+    /// (the requester's ACL, a login's websites). Also what a reply without
+    /// a kind, or with one this version does not know, is taken to mean
+    /// (serde wants that catch-all last).
+    #[default]
+    #[serde(other)]
+    Denied,
 }
 
 /// A vault device as a requester needs to know it.
@@ -218,6 +244,33 @@ mod tests {
         let Ok(ClientMsg::Run(request)) = serde_json::from_str(old) else { panic!("did not parse") };
         assert_eq!(request.site, None);
         assert!(!serde_json::to_string(&request).unwrap().contains("site"));
+    }
+
+    #[test]
+    fn a_refusal_says_its_kind_and_older_peers_still_understand_it() {
+        // A device from before kinds: a denial, as it always meant.
+        let old = r#"{"type":"denied","reason":"denied by the user"}"#;
+        let Ok(ServerMsg::Denied { kind, .. }) = serde_json::from_str(old) else { panic!("did not parse") };
+        assert_eq!(kind, RefusalKind::Denied);
+        // A kind from a newer device is taken as a denial too.
+        let newer = r#"{"type":"denied","reason":"x","kind":"some_later_kind"}"#;
+        let Ok(ServerMsg::Denied { kind, .. }) = serde_json::from_str(newer) else { panic!("did not parse") };
+        assert_eq!(kind, RefusalKind::Denied);
+
+        let sent = ServerMsg::Denied { reason: "no secret named NOPE".into(), kind: RefusalKind::Invalid };
+        let text = serde_json::to_string(&sent).unwrap();
+        assert!(text.contains(r#""kind":"invalid""#), "{text}");
+        let Ok(ServerMsg::Denied { kind, .. }) = serde_json::from_str(&text) else { panic!("did not parse") };
+        assert_eq!(kind, RefusalKind::Invalid);
+
+        // A requester from before kinds reads the reply as it did.
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum OldServerMsg {
+            Denied { reason: String },
+        }
+        let Ok(OldServerMsg::Denied { reason }) = serde_json::from_str(&text) else { panic!("an old requester cannot parse it") };
+        assert_eq!(reason, "no secret named NOPE");
     }
 
     #[test]

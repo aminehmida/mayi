@@ -17,7 +17,7 @@ use mayi_core::policy::Rules;
 use mayi_core::server::{join_vault, JoinCode, Server};
 use mayi_core::vault::Vault;
 use mayi_proto::noise::{self, PairingToken, MODE_PAIRING, MODE_SESSION};
-use mayi_proto::{read_frame, write_frame, Binding, ClientMsg, RunRequest, ServerMsg};
+use mayi_proto::{read_frame, write_frame, Binding, ClientMsg, RefusalKind, RunRequest, ServerMsg};
 use zeroize::Zeroizing;
 
 #[derive(Default)]
@@ -339,7 +339,9 @@ fn the_machine_a_device_runs_on_enrols_itself_through_its_socket() {
     assert!(matches!(local(&socket, &ClientMsg::List), Some(ServerMsg::Secrets { secrets }) if secrets.is_empty()));
     mac.server.sync_all().unwrap();
     match request(phone.addr, &machine_key, &phone_public, &run) {
-        Some(ServerMsg::Denied { reason }) => assert_eq!(reason, "L1 is not in this machine's ACL"),
+        Some(ServerMsg::Denied { reason, kind }) => {
+            assert_eq!((reason.as_str(), kind), ("L1 is not in this machine's ACL", RefusalKind::Denied))
+        }
         other => panic!("unexpected reply: {other:?}"),
     }
     vault.set_agents_acl(vault.device_id(), Acl::everything()).unwrap();

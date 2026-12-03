@@ -465,7 +465,7 @@ impl Server {
                         }
                         continue;
                     }
-                    Outcome::Denied(reason) => ServerMsg::Denied { reason },
+                    Outcome::Denied(refused) => ServerMsg::Denied { reason: refused.message(), kind: refused.kind },
                 },
                 ClientMsg::Done { exit } => {
                     if let Some(run_id) = run.take() {
