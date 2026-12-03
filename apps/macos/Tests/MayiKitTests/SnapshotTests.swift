@@ -23,15 +23,20 @@ import Testing
                 PromptSecret(name: "AWS_SECRET_ACCESS_KEY", level: 3, needsApproval: true),
                 PromptSecret(name: "TF_TOKEN", level: 1, needsApproval: false),
             ])
-        try await snapshot(ApprovalView(prompt: prompt, waiting: 1) { _ in }, name: "approval-dark")
-        try await snapshot(ApprovalView(prompt: prompt, waiting: 1) { _ in }, name: "approval-light", dark: false)
+        try await snapshot(ApprovalView(prompt: prompt, waiting: 1, guardDelay: .zero) { _ in }, name: "approval-dark")
+        try await snapshot(
+            ApprovalView(prompt: prompt, waiting: 1, guardDelay: .zero) { _ in }, name: "approval-light", dark: false)
+        // As it first appears, before its allowing buttons are enabled.
+        try await snapshot(
+            ApprovalView(prompt: prompt, waiting: 1, guardDelay: .seconds(60)) { _ in }, name: "approval-just-shown",
+            dark: false)
     }
 
     @Test func signInApproval() async throws {
         let prompt = PromptInfo(
             runId: 2, request: signIn, secrets: [PromptSecret(name: "github", level: 3, needsApproval: true)])
-        try await snapshot(ApprovalView(prompt: prompt) { _ in }, name: "sign-in-light", dark: false)
-        try await snapshot(ApprovalView(prompt: prompt) { _ in }, name: "sign-in-dark")
+        try await snapshot(ApprovalView(prompt: prompt, guardDelay: .zero) { _ in }, name: "sign-in-light", dark: false)
+        try await snapshot(ApprovalView(prompt: prompt, guardDelay: .zero) { _ in }, name: "sign-in-dark")
         let notice = NoticeInfo(runId: 8, request: signIn, secrets: ["github"])
         try await snapshot(
             NoticeView(active: .init(notice: notice), onStop: {}, onDismiss: {}).padding(8), name: "sign-in-notice",

@@ -1,20 +1,38 @@
 import SwiftUI
 
+/// How long the buttons that allow a newly shown request stay disabled.
+///
+/// Answering one prompt shows the next in the same panel, with "Allow Once"
+/// in the same place, and a panel can open under the pointer mid-click.
+/// Without a pause, a double-click would allow a request nobody has read.
+/// Deny is never held back: denying by mistake is safe.
+public let requestGuardDelay: Duration = .milliseconds(800)
+
 /// Asks whether a command may use level 3 secrets, or a login may be typed
 /// into a website, laid out like a system permission prompt: icon and
 /// question, the command or website, then the details.
 ///
 /// "Allow Once" is prominent but is not the default button: an approval
-/// must be a click, not a stray Return. Escape denies.
+/// must be a click, not a stray Return. Escape denies. The allowing buttons
+/// wait `guardDelay` after the prompt appears.
 public struct ApprovalView: View {
     let prompt: PromptInfo
     let waiting: Int
+    let guardDelay: Duration
     let onChoice: (ApprovalChoice) -> Void
 
-    public init(prompt: PromptInfo, waiting: Int = 0, onChoice: @escaping (ApprovalChoice) -> Void) {
+    /// Whether `guardDelay` has passed since this prompt appeared.
+    @State private var canAllow: Bool
+
+    public init(
+        prompt: PromptInfo, waiting: Int = 0, guardDelay: Duration = requestGuardDelay,
+        onChoice: @escaping (ApprovalChoice) -> Void
+    ) {
         self.prompt = prompt
         self.waiting = waiting
+        self.guardDelay = guardDelay
         self.onChoice = onChoice
+        _canAllow = State(initialValue: guardDelay <= .zero)
     }
 
     private var needed: [PromptSecret] { prompt.secrets.filter(\.needsApproval) }
@@ -106,22 +124,30 @@ public struct ApprovalView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if site != nil {
-                    Button("Allow for This Session") { onChoice(.sessionCommand) }
-                } else {
-                    Menu("Allow for This Session") {
-                        Button("This Command Only") { onChoice(.sessionCommand) }
-                        Button("Any Command") { onChoice(.sessionAny) }
+                Group {
+                    if site != nil {
+                        Button("Allow for This Session") { onChoice(.sessionCommand) }
+                    } else {
+                        Menu("Allow for This Session") {
+                            Button("This Command Only") { onChoice(.sessionCommand) }
+                            Button("Any Command") { onChoice(.sessionAny) }
+                        }
+                        .fixedSize()
                     }
-                    .fixedSize()
+                    Button("Allow Once") { onChoice(.once) }
+                        .buttonStyle(.borderedProminent)
                 }
-                Button("Allow Once") { onChoice(.once) }
-                    .buttonStyle(.borderedProminent)
+                .disabled(!canAllow)
             }
             .controlSize(.large)
         }
         .padding(20)
         .frame(width: 500)
+        .task {
+            if canAllow { return }
+            try? await Task.sleep(for: guardDelay)
+            if !Task.isCancelled { canAllow = true }
+        }
     }
 
     private func detail(_ label: String, _ value: String) -> some View {
@@ -132,6 +158,32 @@ public struct ApprovalView: View {
                 .truncationMode(.middle)
                 .textSelection(.enabled)
         }
+    }
+}
+
+/// Holds a newly shown request's controls back for `delay`, for a view that
+/// does not hold back its confirming button itself (the AWS sign-in panel's
+/// "Sign In with AWS"). Its other buttons wait too.
+public struct GuardedRequest<Content: View>: View {
+    let delay: Duration
+    let content: Content
+
+    @State private var ready: Bool
+
+    public init(delay: Duration = requestGuardDelay, @ViewBuilder content: () -> Content) {
+        self.delay = delay
+        self.content = content()
+        _ready = State(initialValue: delay <= .zero)
+    }
+
+    public var body: some View {
+        content
+            .disabled(!ready)
+            .task {
+                if ready { return }
+                try? await Task.sleep(for: delay)
+                if !Task.isCancelled { ready = true }
+            }
     }
 }
 

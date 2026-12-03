@@ -5,7 +5,7 @@ import SwiftUI
 
 /// A floating panel that does not take keyboard focus from whatever the user
 /// is typing in, so a keystroke meant for another app cannot answer a prompt.
-private func floatingPanel(titled: Bool) -> NSPanel {
+func floatingPanel(titled: Bool) -> NSPanel {
     let panel = NSPanel(
         contentRect: .zero,
         styleMask: titled
@@ -352,15 +352,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let panel = approvalPanel ?? floatingPanel(titled: true)
         approvalPanel = panel
         panel.title = "Mayi"
+        // Its own identity, so nothing carries over from the previous prompt:
+        // its allowing buttons wait from the start.
         let view = ApprovalView(prompt: first.prompt, waiting: pending.count - 1) { [weak self] choice in
             self?.model.answer(first.id, choice)
         }
-        let hosting = NSHostingView(rootView: view)
-        panel.contentView = hosting
-        panel.setContentSize(hosting.fittingSize)
-        panel.center()
-        panel.orderFrontRegardless()
-        NSSound.beep()
+        .id(first.id)
+        present(NSHostingView(rootView: view), in: panel)
     }
 
     /// Shows the oldest request waiting for an AWS sign-in.
@@ -375,10 +373,28 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let panel = signInPanel ?? floatingPanel(titled: true)
         signInPanel = panel
         panel.title = "Mayi"
-        let hosting = NSHostingView(rootView: AwsSignInAgainView(model: model, pending: first, waiting: pending.count - 1))
-        panel.contentView = hosting
-        panel.setContentSize(hosting.fittingSize)
+        let view = GuardedRequest {
+            AwsSignInAgainView(model: model, pending: first, waiting: pending.count - 1)
+        }
+        .id(first.id)
+        present(NSHostingView(rootView: view), in: panel)
+    }
+
+    /// Shows a request in its panel. One that replaces another fades in, so
+    /// the change is seen; either way its allowing buttons wait
+    /// `requestGuardDelay`, as a click meant for the last one may follow.
+    private func present(_ content: NSView, in panel: NSPanel) {
+        let replacing = panel.isVisible
+        panel.contentView = content
+        panel.setContentSize(content.fittingSize)
         panel.center()
+        if replacing && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            content.alphaValue = 0
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.25
+                content.animator().alphaValue = 1
+            }
+        }
         panel.orderFrontRegardless()
         NSSound.beep()
     }
