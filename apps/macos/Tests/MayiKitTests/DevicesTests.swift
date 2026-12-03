@@ -122,6 +122,21 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("full/vault.db").path))
     }
 
+    /// Removing asks first, in words that fit: a removed recovery key keeps
+    /// the vault key it was given, so it is not called harmless.
+    @Test func removingADeviceOrTheRecoveryKeySaysWhatHappens() {
+        let phone = DeviceInfo(
+            id: "p", name: "Pixel", addresses: [], port: 0, removed: false, thisDevice: false, recovery: false,
+            agentsAcl: nil)
+        #expect(DevicesView.removeTitle(phone) == "Remove Pixel?")
+        #expect(DevicesView.removeMessage(phone).contains("marked to be replaced"))
+        let key = DeviceInfo(
+            id: "r", name: "Recovery key", addresses: [], port: 0, removed: false, thisDevice: false, recovery: true,
+            agentsAcl: nil)
+        #expect(DevicesView.removeTitle(key) == "Remove the recovery key?")
+        #expect(DevicesView.removeMessage(key).contains("can still read the secrets below level 4"))
+    }
+
     @Test func aRecoveryKeyRestoresAMacWhoseKeysChanged() async throws {
         let dir = try scratch()
         let mac = try model(dir, "mac", keys: TestKeys())

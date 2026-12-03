@@ -160,6 +160,7 @@ public struct DevicesView: View {
     @State private var selection: String?
     @State private var showEnrolment = false
     @State private var confirmJoin = false
+    @State private var confirmRemove: DeviceInfo?
     @State private var error: String?
 
     public init(model: AppModel) {
@@ -181,6 +182,18 @@ public struct DevicesView: View {
             return device.thisDevice ? "Not open to other machines or devices yet" : "Has not said where it is yet"
         }
         return "At " + device.addresses.joined(separator: ", ")
+    }
+
+    static func removeTitle(_ device: DeviceInfo) -> String {
+        device.recovery ? "Remove the recovery key?" : "Remove \(device.name)?"
+    }
+
+    /// What removing does. A removed recovery key keeps the vault key it was
+    /// given, so it is not harmless.
+    static func removeMessage(_ device: DeviceInfo) -> String {
+        device.recovery
+            ? "It stops receiving new level 4 secrets. With a copy of the vault file it can still read the secrets below level 4, so destroy it."
+            : "It stops receiving secrets and answering requests. It keeps what it could already read, so those secrets are marked to be replaced."
     }
 
     public var body: some View {
@@ -246,7 +259,7 @@ public struct DevicesView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
-                    if let selected { error = model.removeDevice(id: selected.id) }
+                    confirmRemove = selected
                 } label: {
                     Label("Remove", systemImage: "minus.circle")
                 }
@@ -287,6 +300,16 @@ public struct DevicesView: View {
                 model.cancelEnrolment()
                 showEnrolment = false
             }
+        }
+        .confirmationDialog(
+            confirmRemove.map(Self.removeTitle) ?? "",
+            isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } }),
+            presenting: confirmRemove
+        ) { device in
+            Button("Remove", role: .destructive) { error = model.removeDevice(id: device.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { device in
+            Text(Self.removeMessage(device))
         }
         .confirmationDialog("Join another vault?", isPresented: $confirmJoin) {
             Button("Restart and Join") {
