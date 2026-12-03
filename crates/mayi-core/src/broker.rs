@@ -188,6 +188,9 @@ pub struct Broker {
     /// The run whose biometric check is showing, so withdrawing that run
     /// takes the check down too.
     biometric_run: Mutex<Option<u64>>,
+    /// Held through a biometric check: one at a time, so two dialogs never
+    /// show at once, and [`Self::biometric_run`] names the one showing.
+    biometric_turn: Mutex<()>,
     /// Sessions already told that a level 1 secret is used from another
     /// machine: told once per session, not at every use.
     noticed: Mutex<HashSet<(String, String, String)>>,
@@ -251,6 +254,7 @@ impl Broker {
             aws: AwsProvider::new(api),
             noticed: Mutex::default(),
             biometric_run: Mutex::default(),
+            biometric_turn: Mutex::default(),
             grants: Mutex::default(),
             active: Mutex::default(),
             withdrawn: Mutex::default(),
@@ -351,8 +355,11 @@ impl Broker {
     }
 
     /// Runs a biometric check for `run_id`, so that withdrawing the run
-    /// takes it down. A run already withdrawn is not asked at all.
+    /// takes it down. Checks wait for one another: two level 4 requests
+    /// allowed in quick succession are asked one after the other. A run
+    /// withdrawn by then is not asked at all.
     fn biometric<T>(&self, run_id: u64, check: impl FnOnce() -> crate::Result<T>) -> Result<T, Refused> {
+        let _turn = lock(&self.biometric_turn);
         *lock(&self.biometric_run) = Some(run_id);
         let result = if lock(&self.withdrawn).contains(&run_id) {
             Err(Refused::denied(WITHDRAWN))
@@ -962,6 +969,8 @@ mod tests {
         inner: SoftwareKeys,
         showing: Arc<AtomicBool>,
         cancelled: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        /// How many checks were started.
+        asked: Arc<AtomicUsize>,
     }
 
     impl crate::hardware::HardwareKeys for WaitingKeys {
@@ -975,6 +984,7 @@ mod tests {
             self.inner.device_ecdh(peer)
         }
         fn biometric_ecdh(&self, _peers: &[&[u8]], _prompt: &str) -> crate::Result<Vec<crate::crypto::Key>> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
             self.showing.store(true, Ordering::SeqCst);
             let (done, wake) = &*self.cancelled;
             let mut cancelled = lock(done);
@@ -990,14 +1000,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn answering_elsewhere_takes_the_fingerprint_dialog_down() {
+    /// A broker with a level 4 secret `L4`, whose fingerprint checks stay up
+    /// until cancelled, and whose approval prompts are answered at once.
+    fn waiting_broker(showing: &Arc<AtomicBool>, asked: &Arc<AtomicUsize>) -> (Arc<Broker>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
-        let showing = Arc::new(AtomicBool::new(false));
         let keys = WaitingKeys {
             inner: SoftwareKeys::generate(|_| true),
             showing: showing.clone(),
             cancelled: Arc::new((Mutex::new(false), std::sync::Condvar::new())),
+            asked: asked.clone(),
         };
         let vault = Vault::create(&dir.path().join("v.db"), Arc::new(keys), "test").unwrap();
         vault
@@ -1014,18 +1025,50 @@ mod tests {
             .unwrap();
         let ui = Arc::new(FakeUi::default());
         *lock(&ui.answer) = Some(GrantScope::Once);
-        let broker = Arc::new(Broker::new(vault, ui, Rules::default()));
+        (Arc::new(Broker::new(vault, ui, Rules::default())), dir)
+    }
+
+    /// Starts a level 4 run of `command` on another thread.
+    fn start_level_4(broker: &Arc<Broker>, command: &str) -> (u64, std::thread::JoinHandle<Outcome>) {
         let run_id = broker.reserve_run();
-        let asking = {
-            let broker = broker.clone();
-            std::thread::spawn(move || broker.run_reserved(run_id, &request(&["L4"], "deploy", "s"), &local()))
-        };
+        let broker = broker.clone();
+        let command = command.to_string();
+        (run_id, std::thread::spawn(move || broker.run_reserved(run_id, &request(&["L4"], &command, "s"), &local())))
+    }
+
+    #[test]
+    fn answering_elsewhere_takes_the_fingerprint_dialog_down() {
+        let (showing, asked) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let (broker, _dir) = waiting_broker(&showing, &asked);
+        let (run_id, asking) = start_level_4(&broker, "deploy");
         while !showing.load(Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         broker.withdraw(run_id);
         assert_eq!(denied(asking.join().unwrap()), WITHDRAWN);
         assert_eq!(broker.vault().audit_tail(1).unwrap()[0].outcome, "withdrawn");
+    }
+
+    #[test]
+    fn one_fingerprint_check_shows_at_a_time() {
+        let (showing, asked) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let (broker, _dir) = waiting_broker(&showing, &asked);
+        let (first, first_asking) = start_level_4(&broker, "deploy");
+        while !showing.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Allowed while the first check shows: it waits its turn.
+        let (second, second_asking) = start_level_4(&broker, "migrate");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        // Withdrawing the one waiting leaves the first dialog up.
+        broker.withdraw(second);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!first_asking.is_finished());
+        broker.withdraw(first);
+        assert_eq!(denied(first_asking.join().unwrap()), WITHDRAWN);
+        assert_eq!(denied(second_asking.join().unwrap()), WITHDRAWN);
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "the withdrawn one was never asked");
     }
 
     #[test]
