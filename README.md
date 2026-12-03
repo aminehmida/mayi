@@ -114,7 +114,7 @@ update installed copies.
 | 1 log | Released silently and recorded |
 | 2 notify | Released at once; you are notified and can stop the command |
 | 3 approve | Held until you approve |
-| 4 biometric | Encrypted to a hardware key that needs you for every use: a fingerprint on the phone; Touch ID, your Apple Watch or your password on a Mac |
+| 4 biometric | Held until you approve, and encrypted to a hardware key that needs you for every use: a fingerprint on the phone; Touch ID, your Apple Watch or your password on a Mac |
 
 Levels 1 to 3 are rules the vault device follows; they stop a misbehaving
 agent, not malware on the vault device. Only level 4 is enforced by
@@ -229,7 +229,7 @@ could read, and adds the profiles to `~/.aws/config`.
 
 ```sh
 aws s3 ls --profile acme-production-ro          # level 1: answers at once
-aws s3 rm s3://… --profile acme-production-admin  # level 4: Touch ID, showing this command
+aws s3 rm s3://… --profile acme-production-admin  # level 4: approve this command, then Touch ID
 mayi run --aws acme/production-ro -r "List the buckets" -- aws s3 ls
 ```
 

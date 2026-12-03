@@ -26,7 +26,7 @@ is a profile of an AWS sign-in (below). Levels:
 | 1 | Released at once and logged. |
 | 2 | Released at once; the user is notified and can stop your command. |
 | 3 | The user must approve. They see your exact command and your reason. |
-| 4 | The user must confirm on their device: a fingerprint, or on a Mac Touch ID or their password. |
+| 4 | The user must approve, as at level 3, then confirm on their device: a fingerprint, or on a Mac Touch ID or their password. |
 
 ## Run a command with secrets
 
@@ -71,8 +71,8 @@ once and production roles ask the user.
   never run `aws configure export-credentials`. If AWS says the session
   expired, wait: Mayi asks the user to sign in again and your command
   carries on.
-- A level 4 profile waits for the user's fingerprint: run long AWS commands
-  in the background, as below.
+- A level 4 profile waits for the user's approval and fingerprint: run long
+  AWS commands in the background, as below.
 
 ## Sign in to a website
 

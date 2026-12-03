@@ -38,11 +38,13 @@ it should not use, or tries to exfiltrate one.
   boundaries cannot be disguised. The reason, agent name and session are
   shown as claims, below the command.
 - Levels decide how much the owner is involved: logged, notified with a Stop
-  button, approval, or fingerprint. Rules can raise a level (a request from
-  another machine, a command outside the secret's expected ones) and never
-  lower it.
+  button, approval, or approval then fingerprint. Rules can raise a level (a
+  request from another machine, a command outside the secret's expected
+  ones) and never lower it.
 - Approvals are narrow by default: one use, or the same command in the same
-  session, for a capped time.
+  session, for a capped time. A request with a level 4 secret is never
+  approved for the session, whatever else it asks for; its fingerprint
+  covers the same command in that session for up to 5 minutes.
 - Prompts do not take keyboard focus and have no default button.
 - Everything is logged with the command and the reason, without values.
 - `mayi` looks the program up itself, leaving the working folder and
