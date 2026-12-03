@@ -379,4 +379,14 @@ import Testing
         board.writeObjects([try #require(image)])
         #expect(qrCode(on: board) == link)
     }
+
+    /// Copied values, the recovery key among them, are marked so clipboard
+    /// managers skip them.
+    @MainActor @Test func copiedValuesAreConcealed() {
+        let board = NSPasteboard(name: .init("mayi-test-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        CopyButton.copy("mayi-recovery1.00", to: board)
+        #expect(board.string(forType: .string) == "mayi-recovery1.00")
+        #expect(board.types?.contains(NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")) == true)
+    }
 }

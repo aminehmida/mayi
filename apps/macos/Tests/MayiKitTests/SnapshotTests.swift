@@ -184,6 +184,34 @@ import Testing
             name: "recovery")
     }
 
+    /// The recovery key is shown once, so a stray Return must not close it.
+    @Test func returnDoesNotCloseTheRecoveryKey() async throws {
+        func pressReturn<V: View>(in view: V) async throws {
+            _ = NSApplication.shared
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 480, height: 320), styleMask: [.titled], backing: .buffered,
+                defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: view)
+            window.makeKeyAndOrderFront(nil)
+            defer { window.close() }
+            try await Task.sleep(nanoseconds: 300_000_000)
+            let event = try #require(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                    context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+            if !window.performKeyEquivalent(with: event) { window.sendEvent(event) }
+            try await Task.sleep(nanoseconds: 300_000_000)
+        }
+        var closed = false
+        // A default button would take it, so the check can tell.
+        try await pressReturn(in: Button("Done") { closed = true }.keyboardShortcut(.defaultAction).padding())
+        #expect(closed)
+        closed = false
+        try await pressReturn(in: RecoveryKeySheet(key: "mayi-recovery1.00") { closed = true })
+        #expect(!closed)
+    }
+
     @Test func mainWindow() async throws {
         let dir = try scratch()
         let model = AppModel(presence: FixedPresence())

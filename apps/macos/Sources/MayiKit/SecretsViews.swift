@@ -558,16 +558,19 @@ struct OneCopyDot: View {
 struct CopyButton: View {
     let value: String
 
+    static func copy(_ value: String, to board: NSPasteboard = .general) {
+        board.clearContents()
+        board.setString(value, forType: .string)
+        board.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        let copied = board.changeCount
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+            if board.changeCount == copied { board.clearContents() }
+        }
+    }
+
     var body: some View {
         Button {
-            let board = NSPasteboard.general
-            board.clearContents()
-            board.setString(value, forType: .string)
-            board.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-            let copied = board.changeCount
-            DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
-                if board.changeCount == copied { board.clearContents() }
-            }
+            Self.copy(value)
         } label: {
             Image(systemName: "doc.on.doc")
         }

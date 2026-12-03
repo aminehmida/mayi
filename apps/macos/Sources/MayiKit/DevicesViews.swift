@@ -141,12 +141,13 @@ public struct RecoveryKeySheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button(copied ? "Copied" : "Copy") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(key, forType: .string)
+                    CopyButton.copy(key)
                     copied = true
                 }
+                .help("Copy; cleared from the clipboard after a minute")
                 Spacer()
-                Button("I Have Saved It", action: onClose).keyboardShortcut(.defaultAction)
+                // No default button: the key is shown once, so a stray Return must not close it.
+                Button("I Have Saved It", action: onClose)
             }
             .padding(.top, 4)
         }
@@ -161,6 +162,7 @@ public struct DevicesView: View {
     @State private var showEnrolment = false
     @State private var confirmJoin = false
     @State private var confirmRemove: DeviceInfo?
+    @State private var confirmReplaceKey = false
     @State private var error: String?
 
     public init(model: AppModel) {
@@ -168,6 +170,12 @@ public struct DevicesView: View {
     }
 
     private var selected: DeviceInfo? { model.devices.first { $0.id == selection } }
+    /// A recovery key is in use: making another replaces it.
+    private var hasRecoveryKey: Bool { model.devices.contains { $0.recovery && !$0.removed } }
+
+    private func createRecoveryKey() {
+        Task { error = await model.createRecoveryKey() }
+    }
 
     private func add() {
         Task {
@@ -273,11 +281,11 @@ public struct DevicesView: View {
                 .disabled(model.devices.filter { !$0.removed && !$0.recovery }.count < 2)
                 .help("Sync with your other devices now")
                 Button {
-                    Task { error = await model.createRecoveryKey() }
+                    if hasRecoveryKey { confirmReplaceKey = true } else { createRecoveryKey() }
                 } label: {
                     Label("Recovery Key", systemImage: "key.horizontal")
                 }
-                .help("Create an offline recovery key")
+                .help(hasRecoveryKey ? "Replace your offline recovery key" : "Create an offline recovery key")
                 Button(action: add) {
                     Label("Add a Device", systemImage: "plus")
                 }
@@ -310,6 +318,14 @@ public struct DevicesView: View {
             Button("Cancel", role: .cancel) {}
         } message: { device in
             Text(Self.removeMessage(device))
+        }
+        .confirmationDialog("Replace your recovery key?", isPresented: $confirmReplaceKey) {
+            Button("Replace", role: .destructive, action: createRecoveryKey)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(
+                "The old key stops receiving new level 4 secrets. With a copy of the vault file it can still read the secrets below level 4, so destroy it once the new one is saved."
+            )
         }
         .confirmationDialog("Join another vault?", isPresented: $confirmJoin) {
             Button("Restart and Join") {
