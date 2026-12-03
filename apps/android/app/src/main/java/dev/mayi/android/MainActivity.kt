@@ -971,7 +971,7 @@ private fun Secrets(
         ) {
             AddSecret(
                 scan = scan, existing = null, onCancel = { setAdding(false) }, tagsInUse = tags, tag = selected,
-                usableBy = controller::usableBy, controller = controller,
+                usableBy = controller::usableBy, controller = controller, stored = state.secrets,
             ) { draft, done ->
                 saveInBackground(controller, draft) { problem ->
                     if (problem == null) setAdding(false)
@@ -1089,6 +1089,20 @@ private fun tagList(text: String) = text.split(',').map { it.trim() }.filter { i
 private fun lines(text: String) = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
 
 /**
+ * Why a new secret cannot have [name]: one of [stored] has it already, and
+ * saving would replace it. Null if the name is free.
+ */
+internal fun nameInUse(stored: List<SecretRecord>, name: String): String? =
+    stored.find { it.name == name.trim() }?.let {
+        val kind = when {
+            it.aws != null -> "An AWS sign-in"
+            it.login -> "A login"
+            else -> "A secret"
+        }
+        "$kind called ${it.name} already exists. Edit it instead."
+    }
+
+/**
  * [save] off the main thread, answering on it: saving may ask for a
  * fingerprint (lowering a level, adding an expected command), and that
  * prompt needs the main thread free.
@@ -1139,6 +1153,8 @@ private fun AddSecret(
     onDismissRotation: (() -> String?)? = null,
     /** When adding: offers an AWS sign-in as a third type. */
     controller: MayiController? = null,
+    /** When adding: the secrets stored already, whose names are taken. */
+    stored: List<SecretRecord> = emptyList(),
     /** Saves [NewSecret] and calls back on the main thread with an error, or null once saved. */
     onSave: (NewSecret, (String?) -> Unit) -> Unit,
 ) {
@@ -1158,6 +1174,12 @@ private fun AddSecret(
     var tagsText by remember { mutableStateOf(existing?.tags?.joinToString(", ") ?: tag ?: "") }
     var rotationDismissed by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    /** Adding under a name in use would replace what has it: said on the Name field. */
+    val nameTaken = if (editing) null else nameInUse(stored, name)
+    val scroll = rememberScrollState()
+    /** Bumped to bring the Name field, and its error, back into view. */
+    var toName by remember { mutableIntStateOf(0) }
+    LaunchedEffect(toName) { if (toName > 0) scroll.animateScrollTo(0) }
     val scheme = MaterialTheme.colorScheme
     val mono = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace)
     val context = LocalContext.current
@@ -1247,7 +1269,7 @@ private fun AddSecret(
     }
     val shownHint = "Edit what you need and save. Copied values are cleared from the clipboard after a minute."
     Column(
-        Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp).imePadding().verticalScroll(rememberScrollState()),
+        Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp).imePadding().verticalScroll(scroll),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text(
@@ -1278,6 +1300,7 @@ private fun AddSecret(
             OutlinedTextField(
                 name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") },
                 placeholder = { Text(if (login) "github" else "GITHUB_TOKEN") }, textStyle = mono, singleLine = true,
+                isError = nameTaken != null, supportingText = nameTaken?.let { { Text(it) } },
             )
         }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1434,6 +1457,10 @@ private fun AddSecret(
                     val values = if (entered == shown && level == existing?.level?.toInt()) emptyMap() else entered
                     error = when {
                         name.isBlank() -> "Give it a name."
+                        nameTaken != null -> {
+                            toName++
+                            null
+                        }
                         login && lines(sites).isEmpty() -> "Add the website this login is for."
                         login && values.isNotEmpty() && password.isEmpty() -> "Enter the password."
                         severalFields && values.values.any { it.isEmpty() } -> "Enter a value for every field."

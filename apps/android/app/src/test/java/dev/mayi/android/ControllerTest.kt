@@ -249,6 +249,18 @@ class ControllerTest {
     }
 
     @Test
+    fun aNewSecretCannotTakeAStoredName() {
+        val (phone, _) = phone(TestKeys())
+        assertNull(phone.saveSecret("TOKEN", 3u, mapOf("value" to "abc"), emptyList(), 900u))
+        assertNull(phone.saveSecret("github", 3u, mapOf("password" to "pw"), emptyList(), 900u, login = true, sites = listOf("github.com")))
+        val stored = phone.state.secrets
+        assertEquals("A secret called TOKEN already exists. Edit it instead.", nameInUse(stored, " TOKEN "))
+        assertEquals("A login called github already exists. Edit it instead.", nameInUse(stored, "github"))
+        assertNull("names are case-sensitive", nameInUse(stored, "token"))
+        assertNull(nameInUse(stored, "NEW_TOKEN"))
+    }
+
+    @Test
     fun aMachineUsesOnlyWhatItsAclAllows() {
         val (phone, _) = phone(TestKeys())
         assertNull(phone.saveSecret("CI_TOKEN", 1u, mapOf("value" to "ci-token-value"), emptyList(), 0u, tags = listOf("ci")))
