@@ -523,20 +523,25 @@ public struct AwsSignInEditor: View {
 // MARK: Signing in again while a request waits
 
 /// An AWS session ended while a command needed it. Signing in again here
-/// lets the waiting command carry on.
+/// lets the waiting command carry on. As with an approval, "Sign In with
+/// AWS" waits `guardDelay` after the request appears; "Not Now" does not.
 public struct AwsSignInAgainView: View {
     @ObservedObject var model: AppModel
     let pending: AppModel.PendingSignIn
     let waiting: Int
+    let guardDelay: Duration
 
     @State private var flow: AwsSignInFlow?
     @State private var busy = false
     @State private var error: String?
 
-    public init(model: AppModel, pending: AppModel.PendingSignIn, waiting: Int = 0) {
+    public init(
+        model: AppModel, pending: AppModel.PendingSignIn, waiting: Int = 0, guardDelay: Duration = requestGuardDelay
+    ) {
         self.model = model
         self.pending = pending
         self.waiting = waiting
+        self.guardDelay = guardDelay
     }
 
     private var needed: AwsSignInNeededInfo { pending.needed }
@@ -572,6 +577,7 @@ public struct AwsSignInAgainView: View {
                     Button("Sign In with AWS") { Task { await begin() } }
                         .buttonStyle(.borderedProminent)
                         .disabled(busy)
+                        .heldBack(for: guardDelay)
                 }
                 .controlSize(.large)
             }

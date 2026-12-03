@@ -58,19 +58,63 @@ import Testing
         #expect(choices == [.deny])
     }
 
-    /// The AWS sign-in panel's controls wait too.
-    @Test func guardedRequestWaits() async throws {
-        let content = { Menu("Sign In") { Button("Now") {} } }
-        let (held, heldView) = show(GuardedRequest(delay: .seconds(60), content: content))
-        let (released, releasedView) = show(GuardedRequest(delay: .milliseconds(300), content: content))
+    /// On the AWS sign-in panel, "Not Now" answers at once, as Deny does.
+    @Test func signInAgainCanBeDeclinedAtOnce() async throws {
+        let model = AppModel(presence: FixedPresence())
+        var answers: [Bool] = []
+        model.enqueueSignIn(id: UUID(), needed: signInNeeded) { answers.append($0) }
+        let (panel, _) = show(
+            AwsSignInAgainView(model: model, pending: model.pendingSignIns[0], guardDelay: .seconds(60)))
+        defer { panel.close() }
+        try await eventually {
+            click(deny(in: panel), in: panel)
+            return !answers.isEmpty
+        }
+        #expect(answers == [false])
+    }
+
+    /// "Sign In with AWS" is held back. It opens AWS's sign-in, so it is
+    /// compared as drawn rather than clicked: only it looks different.
+    @Test func signInAgainHoldsBackSigningIn() async throws {
+        let model = AppModel(presence: FixedPresence())
+        model.enqueueSignIn(id: UUID(), needed: signInNeeded) { _ in }
+        let pending = model.pendingSignIns[0]
+        let (held, heldView) = show(AwsSignInAgainView(model: model, pending: pending, guardDelay: .seconds(60)))
+        let (ready, readyView) = show(AwsSignInAgainView(model: model, pending: pending, guardDelay: .zero))
         defer {
             held.close()
-            released.close()
+            ready.close()
         }
-        try await eventually {
-            button("Sign In", in: heldView) != nil && button("Sign In", in: releasedView)?.isEnabled == true
+        try await Task.sleep(for: .milliseconds(300))
+        let notNow = NSRect(x: 24, y: 22, width: 60, height: 14)
+        let signIn = NSRect(x: heldView.bounds.width - 120, y: 22, width: 96, height: 14)
+        let notNowSame = pixels(of: heldView, in: notNow) == pixels(of: readyView, in: notNow)
+        let signInSame = pixels(of: heldView, in: signIn) == pixels(of: readyView, in: signIn)
+        #expect(notNowSame, "Not Now is not held back")
+        #expect(!signInSame, "Sign In with AWS is held back")
+    }
+
+    private var signInNeeded: AwsSignInNeededInfo {
+        AwsSignInNeededInfo(
+            runId: 2,
+            request: RequestInfo(
+                command: "aws s3 ls --profile mawaqit-production-ro", site: nil, fields: [],
+                cwd: "/Users/amine/Sources/mayi", reason: "List the buckets", agent: "claude-code",
+                session: "ppid:4821", host: "Mac", requester: "local", remote: false),
+            name: "mawaqit", startUrl: "https://example.awsapps.com/start", region: "eu-west-1")
+    }
+
+    /// The colours of `rect`, in points from the bottom left, as `view` draws it.
+    private func pixels(of view: NSView, in rect: NSRect) -> [NSColor?] {
+        view.layoutSubtreeIfNeeded()
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return [] }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let scale = CGFloat(bitmap.pixelsWide) / view.bounds.width
+        return (Int(rect.minY * scale)..<Int(rect.maxY * scale)).flatMap { y in
+            (Int(rect.minX * scale)..<Int(rect.maxX * scale)).map { x in
+                bitmap.colorAt(x: x, y: bitmap.pixelsHigh - 1 - y)
+            }
         }
-        #expect(button("Sign In", in: heldView)?.isEnabled == false)
     }
 
     /// The view in a panel made as the app makes its prompts.

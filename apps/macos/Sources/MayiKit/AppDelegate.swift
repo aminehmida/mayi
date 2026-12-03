@@ -373,10 +373,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let panel = signInPanel ?? floatingPanel(titled: true)
         signInPanel = panel
         panel.title = "Mayi"
-        let view = GuardedRequest {
-            AwsSignInAgainView(model: model, pending: first, waiting: pending.count - 1)
-        }
-        .id(first.id)
+        // Its own identity, as for an approval: "Sign In with AWS" waits from the start.
+        let view = AwsSignInAgainView(model: model, pending: first, waiting: pending.count - 1)
+            .id(first.id)
         present(NSHostingView(rootView: view), in: panel)
     }
 

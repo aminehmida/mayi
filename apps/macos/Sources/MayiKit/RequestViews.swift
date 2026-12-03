@@ -8,6 +8,35 @@ import SwiftUI
 /// Deny is never held back: denying by mistake is safe.
 public let requestGuardDelay: Duration = .milliseconds(800)
 
+extension View {
+    /// Keeps these controls disabled for `delay` after they appear: see
+    /// `requestGuardDelay`.
+    func heldBack(for delay: Duration) -> some View {
+        modifier(HeldBack(delay: delay))
+    }
+}
+
+private struct HeldBack: ViewModifier {
+    let delay: Duration
+
+    @State private var ready: Bool
+
+    init(delay: Duration) {
+        self.delay = delay
+        _ready = State(initialValue: delay <= .zero)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .disabled(!ready)
+            .task {
+                if ready { return }
+                try? await Task.sleep(for: delay)
+                if !Task.isCancelled { ready = true }
+            }
+    }
+}
+
 /// Asks whether a command may use level 3 secrets, or a login may be typed
 /// into a website, laid out like a system permission prompt: icon and
 /// question, the command or website, then the details.
@@ -21,9 +50,6 @@ public struct ApprovalView: View {
     let guardDelay: Duration
     let onChoice: (ApprovalChoice) -> Void
 
-    /// Whether `guardDelay` has passed since this prompt appeared.
-    @State private var canAllow: Bool
-
     public init(
         prompt: PromptInfo, waiting: Int = 0, guardDelay: Duration = requestGuardDelay,
         onChoice: @escaping (ApprovalChoice) -> Void
@@ -32,7 +58,6 @@ public struct ApprovalView: View {
         self.waiting = waiting
         self.guardDelay = guardDelay
         self.onChoice = onChoice
-        _canAllow = State(initialValue: guardDelay <= .zero)
     }
 
     private var needed: [PromptSecret] { prompt.secrets.filter(\.needsApproval) }
@@ -137,17 +162,12 @@ public struct ApprovalView: View {
                     Button("Allow Once") { onChoice(.once) }
                         .buttonStyle(.borderedProminent)
                 }
-                .disabled(!canAllow)
+                .heldBack(for: guardDelay)
             }
             .controlSize(.large)
         }
         .padding(20)
         .frame(width: 500)
-        .task {
-            if canAllow { return }
-            try? await Task.sleep(for: guardDelay)
-            if !Task.isCancelled { canAllow = true }
-        }
     }
 
     private func detail(_ label: String, _ value: String) -> some View {
@@ -158,32 +178,6 @@ public struct ApprovalView: View {
                 .truncationMode(.middle)
                 .textSelection(.enabled)
         }
-    }
-}
-
-/// Holds a newly shown request's controls back for `delay`, for a view that
-/// does not hold back its confirming button itself (the AWS sign-in panel's
-/// "Sign In with AWS"). Its other buttons wait too.
-public struct GuardedRequest<Content: View>: View {
-    let delay: Duration
-    let content: Content
-
-    @State private var ready: Bool
-
-    public init(delay: Duration = requestGuardDelay, @ViewBuilder content: () -> Content) {
-        self.delay = delay
-        self.content = content()
-        _ready = State(initialValue: delay <= .zero)
-    }
-
-    public var body: some View {
-        content
-            .disabled(!ready)
-            .task {
-                if ready { return }
-                try? await Task.sleep(for: delay)
-                if !Task.isCancelled { ready = true }
-            }
     }
 }
 
