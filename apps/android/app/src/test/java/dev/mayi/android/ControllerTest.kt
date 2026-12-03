@@ -189,12 +189,39 @@ class ControllerTest {
         answerer.join()
         assertTrue(controller.state.pending.isEmpty())
 
-        // Level 4 goes through the biometric key.
-        keys.allowBiometric = false
+        // Level 4 is asked about on the screen as level 3 is, with one way to
+        // allow, and only then goes through the biometric key.
+        val asked = mutableListOf<dev.mayi.ffi.PromptInfo>()
+        fun answerNext(choice: ApprovalChoice) = Thread {
+            eventually("a level 4 prompt") { controller.state.pending.size == 1 }
+            val prompt = controller.state.pending[0]
+            synchronized(asked) { asked.add(prompt) }
+            controller.answer(prompt.runId, choice)
+        }.apply { start() }
+        var answering = answerNext(ApprovalChoice.DENY)
         assertEquals(77, mayi("run", "-s", "L4", "-r", "kotlin", "--", "true").status)
+        answering.join()
+        assertTrue("denied on the screen: no fingerprint asked", keys.prompts.isEmpty())
+        keys.allowBiometric = false
+        answering = answerNext(ApprovalChoice.ONCE)
+        assertEquals(77, mayi("run", "-s", "L4", "-r", "kotlin", "--", "true").status)
+        answering.join()
         keys.allowBiometric = true
+        answering = answerNext(ApprovalChoice.SESSION_ANY)
         assertEquals("8\n", mayi("run", "-s", "L4", "-r", "kotlin", "--", "sh", "-c", "echo \${#L4}").out)
-        assertTrue(keys.prompts.last().startsWith("Unlock L4 for "))
+        answering.join()
+        assertEquals(listOf("Unlock L4 for the command you allowed", "Unlock L4 for the command you allowed"), keys.prompts)
+        synchronized(asked) {
+            assertEquals(3, asked.size)
+            assertTrue("the whole card, leading to the fingerprint", asked.all { it.needsFingerprint && it.request.reason == "kotlin" })
+        }
+        // Allowing for the session granted nothing beyond the fingerprint's
+        // own few minutes for that command: another command is asked again.
+        answering = answerNext(ApprovalChoice.DENY)
+        assertEquals(77, mayi("run", "-s", "L4", "-r", "kotlin", "--", "true").status)
+        answering.join()
+        assertEquals(4, synchronized(asked) { asked.size })
+        assertTrue(controller.state.pending.isEmpty())
 
         // Nobody answers: denied when the requester gives up.
         val ignored = mayi("run", "-s", "L3", "-r", "kotlin", "--timeout", "1", "--", "true")

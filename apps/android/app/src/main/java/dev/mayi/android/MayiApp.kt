@@ -209,7 +209,7 @@ class MayiApp : Application() {
                 alert("An agent is waiting for your approval")
             } else if (state.signIns.isNotEmpty() && foreground == null) {
                 alert("Sign in to ${state.signIns.first().name} again: a command is waiting")
-            } else if (state.pending.isEmpty() && state.signIns.isEmpty()) {
+            } else if (state.pending.isEmpty() && state.signIns.isEmpty() && !waitingForScreen) {
                 manager.cancel(NOTE_ATTENTION)
             }
             showNotices(state.notices)
@@ -354,16 +354,38 @@ class MayiApp : Application() {
 
     /**
      * Shows the fingerprint prompt and waits for the result. Called on the
-     * core's threads. If the app is not on screen, asks for attention with a
-     * notification and waits for the user to open it.
+     * core's threads and by [appLock], never on the main thread. One prompt
+     * at a time: a check waits for the one showing to end, so that two never
+     * show at once (two level 4 requests allowed in quick succession, say).
      */
-    fun authenticate(reason: String): Boolean {
+    fun authenticate(reason: String): Boolean = synchronized(oneCheckAtATime) { askForFingerprint(reason) }
+
+    private val oneCheckAtATime = Any()
+
+    /**
+     * A level 4 request's check comes once its card was answered, on screen.
+     * Other checks can come while the app is not on screen (a device joining
+     * with this phone's invitation): those ask for attention with a
+     * notification and wait a minute for the user to open the app.
+     */
+    private fun askForFingerprint(reason: String): Boolean {
         cancelRequested = false
-        if (foreground == null) alert(reason)
+        if (foreground == null) {
+            waitingForScreen = true
+            alert(reason)
+        }
         val deadline = System.currentTimeMillis() + 60_000
         while (foreground == null && !cancelRequested && System.currentTimeMillis() < deadline) Thread.sleep(200)
+        waitingForScreen = false
         if (cancelRequested) return false
-        val activity = foreground ?: return false
+        val activity = foreground ?: run {
+            // Nobody came: the notification goes too, unless a request still waits.
+            val state = controller.state
+            if (state.pending.isEmpty() && state.signIns.isEmpty()) {
+                getSystemService(NotificationManager::class.java).cancel(NOTE_ATTENTION)
+            }
+            return false
+        }
         val result = CompletableFuture<Boolean>()
         activity.runOnUiThread {
             val callback = object : BiometricPrompt.AuthenticationCallback() {
@@ -401,6 +423,10 @@ class MayiApp : Application() {
     /** Set when the check was called off before its prompt could show. */
     @Volatile
     private var cancelRequested = false
+
+    /** A check waits for the app to come to the screen: its notification stays up. */
+    @Volatile
+    private var waitingForScreen = false
 
     /** Takes down the fingerprint prompt: another device answered, or the requester gave up. */
     private fun cancelAuthentication() {

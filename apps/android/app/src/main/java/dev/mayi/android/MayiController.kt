@@ -449,3 +449,11 @@ class MayiController(
         }
     }
 }
+
+/**
+ * Allowing this request leads to the fingerprint: a level 4 secret is asked
+ * about. It is allowed once, then the fingerprint prompt opens; the core
+ * grants nothing in it for the session, whatever the answer.
+ */
+val PromptInfo.needsFingerprint: Boolean
+    get() = secrets.any { it.needsApproval && it.level.toInt() == 4 }

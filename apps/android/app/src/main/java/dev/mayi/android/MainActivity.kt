@@ -237,12 +237,14 @@ class MainActivity : FragmentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         // Asked once on opening, rather than for each value shown or device
-        // added; not when a request is waiting, so approving stays one tap.
+        // added; not when a request is waiting, so approving stays one tap,
+        // nor later in that visit: the fingerprint prompt of a level 4 answer
+        // gives the focus back as it closes, and would be followed by this one.
         // Only once the window has focus: a prompt shown while the lock
         // screen is still going away is cancelled by the system.
-        if (hasFocus && app.hasVault && !app.unlocked && !askedToUnlock && app.controller.state.pending.isEmpty()) {
+        if (hasFocus && app.hasVault && !app.unlocked && !askedToUnlock) {
             askedToUnlock = true
-            Thread { app.unlock() }.start()
+            if (app.controller.state.pending.isEmpty()) Thread { app.unlock() }.start()
         }
     }
 
@@ -777,16 +779,18 @@ private fun Detail(label: String, value: String) {
 }
 
 /**
- * Asks whether a command may use level 3 secrets, or a login may be typed
- * into a website: the question, the command or website, then the details.
- * What the requester says about itself is boxed and labelled as unverified,
- * below the command.
+ * Asks whether a command may use level 3 or 4 secrets, or a login may be
+ * typed into a website: the question, the command or website, then the
+ * details. What the requester says about itself is boxed and labelled as
+ * unverified, below the command. With a level 4 secret, the one way to allow
+ * opens the fingerprint prompt.
  */
 @Composable
 private fun RequestCard(prompt: PromptInfo, onChoice: (ApprovalChoice) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val needed = prompt.secrets.filter { it.needsApproval }
     val site = prompt.request.site
+    val fingerprint = prompt.needsFingerprint
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -848,9 +852,12 @@ private fun RequestCard(prompt: PromptInfo, onChoice: (ApprovalChoice) -> Unit) 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(onClick = { onChoice(ApprovalChoice.DENY) }) { Text("Deny") }
                 Spacer(Modifier.weight(1f))
-                Button(onClick = { onChoice(ApprovalChoice.ONCE) }) { Text("Allow once") }
+                // Level 4 needs the owner at every use: allowed once, then the fingerprint.
+                Button(onClick = { onChoice(ApprovalChoice.ONCE) }) { Text(if (fingerprint) "Allow with fingerprint" else "Allow once") }
             }
-            if (site != null) {
+            if (fingerprint) {
+                // No choice for the session.
+            } else if (site != null) {
                 TextButton(onClick = { onChoice(ApprovalChoice.SESSION_COMMAND) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
                     Text("Allow for the rest of this session")
                 }
