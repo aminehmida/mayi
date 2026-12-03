@@ -31,12 +31,43 @@ use config::{Config, Device};
 use mask::Masker;
 
 /// Exit codes for failures of mayi itself, as opposed to the command's own.
+/// Each failure prints `mayi: ` and why on stderr (see `main`).
 const EXIT_USAGE: u8 = 64;
 const EXIT_UNAVAILABLE: u8 = 69;
 const EXIT_TIMEOUT: u8 = 75;
 const EXIT_DENIED: u8 = 77;
 
 type Failure = (u8, String);
+
+/// For `mayi run --help`: telling mayi's own failures from the command's.
+const RUN_EXIT_CODES: &str = "\
+Exit codes:
+  The command's own, unless mayi itself failed. Then the command did not run, stderr has a line
+  starting with `mayi:` that says why, and the code is one of:
+    64   Bad arguments, or a request that cannot work: no secret or field of that name (`mayi list`
+         shows them), no reason, a login given to `mayi run`. Fix the command.
+    69   No device could be reached, or this machine is not paired; or the device could not do it
+         now (its audit log, AWS unreachable, an AWS sign-in that ended). The message says what to do.
+    75   Nobody answered in time (--timeout).
+    77   Denied: by the user, by a failed fingerprint check, or by this machine's ACL. Final.
+    127  The program was not found, or could not be started.
+  Other `mayi:` lines are not failures. `mayi: asked …`, `mayi: also asked …` and `mayi: waiting for
+  your devices …` report progress. `mayi: the command was stopped by the user` comes after a command
+  that ran until the user pressed Stop; the code is the command's own (usually 143).";
+
+/// For `mayi fill --help`.
+const FILL_EXIT_CODES: &str = "\
+Exit codes:
+    0    Typed and submitted. Look at the page: it may ask for more.
+    64   Bad arguments, no login of that name (`mayi list` shows them), no reason, or a secret that
+         is not a login.
+    65   The page cannot be filled: no sign-in field, another website, a refused form, or the page
+         changed.
+    69   No browser or no device could be reached; or the device could not do it now.
+    75   Nobody answered in time (--timeout).
+    77   Denied: by the user, by a failed fingerprint check, or by this machine's ACL; or the user
+         pressed Stop.
+  Each failure prints a line starting with `mayi:` on stderr that says why.";
 
 #[derive(Parser)]
 #[command(name = "mayi", version, about = "Use secrets in commands without seeing them")]
@@ -48,6 +79,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Run a command with secrets injected as environment variables
+    #[command(after_help = RUN_EXIT_CODES)]
     Run {
         /// Secret to inject: ENV=NAME, ENV=NAME/FIELD, or NAME (same env name)
         #[arg(short, long = "secret", value_name = "ENV=NAME[/FIELD]", required_unless_present = "aws")]
@@ -101,6 +133,7 @@ enum Cmd {
     /// asks the vault device, and types the username, password or two-factor
     /// code that the page asks for. Nothing typed is printed. Run it again on
     /// each page of a sign-in that asks for more.
+    #[command(after_help = FILL_EXIT_CODES)]
     Fill {
         /// The login to use, as `mayi list` shows it
         login: String,

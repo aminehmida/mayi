@@ -39,6 +39,7 @@ mayi run -s GITHUB_TOKEN -r "List open pull requests for the release notes" -- g
   than `value`, such as `-s PGUSER=prod_db/user -s PGPASSWORD=prod_db/password`.
 - `-r` is required. Write one honest sentence saying what you are doing and
   why it needs the secret. The user reads it when deciding, and it is logged.
+  An empty one is refused before anyone is asked.
 - Everything after `--` is the command, run directly without a shell. For
   pipes or variable expansion, run a shell yourself:
   `mayi run -s API_KEY -r "..." -- sh -c 'curl -H "Authorization: Bearer $API_KEY" https://api.example.com/v1/items'`
@@ -135,7 +136,15 @@ line only when something changes, such as
    Changing the command asks again.
 5. **A denial is an answer.** If the user denies a request, do not retry it or
    rephrase the reason. Say what you were trying to do and ask how to proceed.
-6. **Use what this machine may use.** `mayi list` shows only the secrets this
+   The same goes for `mayi: the command was stopped by the user`: the command
+   ran, and the user pressed Stop on it, which also ended what they had
+   approved for your session. Do not run it again; ask the user.
+6. **A wrong name is yours to fix.** `` no secret named GH_TOKN (did you mean
+   GH_TOKEN? see `mayi list`) `` or `secret db has no field pass (it has:
+   user, password)` is not a refusal, and the user was not asked: run `mayi
+   list`, correct the request, and run it again. Do not bother the user with
+   it.
+7. **Use what this machine may use.** `mayi list` shows only the secrets this
    machine's ACL allows. A request for anything else is refused at once
    (`is not in this machine's ACL`), without reaching the user. Do not retry
    it or look for another secret holding the same thing: tell the user which
@@ -144,13 +153,22 @@ line only when something changes, such as
 
 ## Exit codes from mayi itself
 
+When mayi itself fails, the command did not run, and stderr has a line
+starting with `mayi:` that says why. The code is then one of these:
+
 | Code | Meaning | What to do |
 |---|---|---|
-| 77 | Denied by the user, the fingerprint check failed, the secret is not in this machine's ACL, or it cannot be used that way (a login with `mayi run`). | Do not retry. Tell the user. |
+| 77 | Denied: the user said no (`mayi: denied by the user`), the fingerprint check failed, or the secret is not in this machine's ACL. | Do not retry or rephrase. Tell the user. |
 | 75 | A device showed the request but nobody answered in time (default 15 min; `--timeout SECONDS`). | Tell the user a request is waiting; retry once if they ask. |
-| 69 | None of the user's devices could be reached in time (default 1 hour; `--wait SECONDS`), or this machine is not paired. The message says when each device was last reached. | Tell the user; they may need to open Mayi on their phone, connect Tailscale, or run `mayi pair`. |
+| 69 | None of the user's devices could be reached in time (default 1 hour; `--wait SECONDS`), or this machine is not paired; the message says when each device was last reached. Or the device could not do it now: its audit log could not be written, AWS could not be reached, the AWS sign-in ended, or the secret needs a newer Mayi on that device. | Tell the user what the message says; they may need to open Mayi on their phone, connect Tailscale, run `mayi pair`, sign in again in Mayi, or update it. Retry once when they have, or once a little later for a network error. |
 | 65 | `mayi fill` could not fill the page: no sign-in field, another website, a refused form, or the page changed. | Read the message; fix the page or the selector, or ask the user. |
-| 64 | Bad arguments, or `mayi fill` given a secret that is not a login. | Fix the command. |
+| 64 | Bad arguments (no `-r`, or the command not after `--`), or a request that cannot work: no secret or field of that name, an empty reason, a login given to `mayi run`, or a secret that is not a login given to `mayi fill`. | Fix the command yourself. For a name, `mayi list` shows what exists, and the message suggests a close one. |
 | 127 | The program was not found. `mayi` does not look programs up in the working folder or temporary folders, so a tool there (`node_modules/.bin`) needs its path. | Give the path (`./node_modules/.bin/eslint`); the user sees it in the prompt. |
 
-Any other code is the command's own.
+Any other code is the command's own, and so is one of these without such a
+`mayi:` line: `curl`, for one, exits with 77 too. Some `mayi:` lines are not
+failures: `mayi: asked …`, `mayi: also asked …` and `mayi: waiting for your
+devices …` report progress while a request waits, and `mayi: the command was
+stopped by the user` comes after a command that ran (rule 5); its code is the
+command's own, usually 143. `mayi run --help` and `mayi fill --help` list the
+codes too.

@@ -159,8 +159,9 @@ fn bad_arguments_are_64_with_a_mayi_line() {
         assert_eq!(code, Some(64), "{args:?}: {err}");
         assert!(err.lines().any(|l| l.starts_with("mayi: ")), "{args:?}: {err}");
     }
-    let (code, _, _) = mayi(dir, &["run", "--help"]);
+    let (code, out, _) = mayi(dir, &["run", "--help"]);
     assert_eq!(code, Some(0));
+    assert!(out.contains("Exit codes:") && out.contains("77   Denied"), "{out}");
     assert_eq!(mayi(dir, &["--version"]).0, Some(0));
     assert_eq!(device.owner.asked.load(Ordering::SeqCst), 0);
 }
