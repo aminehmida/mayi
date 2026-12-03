@@ -20,6 +20,7 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Duration;
 
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Parser, Subcommand};
 use mayi_proto::noise::{self, PairingToken, MODE_PAIRING};
 use mayi_proto::{
@@ -502,8 +503,61 @@ fn devices() -> Result<u8, Failure> {
     Ok(0)
 }
 
+/// The arguments, or how mayi ends without them: help and version exit 0;
+/// a usage error is mayi's own failure, so it says `mayi:` and exits 64 as
+/// `mayi run --help` documents, rather than clap's 2, which an agent would
+/// take for its command's.
+fn arguments() -> Result<Cli, ExitCode> {
+    let error = match Cli::try_parse() {
+        Ok(cli) => return Ok(cli),
+        Err(error) => error,
+    };
+    if !error.use_stderr() {
+        let _ = error.print();
+        return Err(ExitCode::SUCCESS);
+    }
+    let text = error.render().to_string();
+    match text.strip_prefix("error: ") {
+        Some(message) => eprint!("mayi: {message}"),
+        // `mayi` or `mayi aws` alone: the help, and what is missing.
+        None => eprint!("{text}\nmayi: a command is required, such as one of those above\n"),
+    }
+    if let Some(hint) = usage_hint(&error) {
+        eprintln!("mayi: {hint}");
+    }
+    Err(ExitCode::from(EXIT_USAGE))
+}
+
+/// What to do about the usual mistake with `mayi run`: a command not given
+/// after `--`.
+fn usage_hint(error: &clap::Error) -> Option<String> {
+    if std::env::args().nth(1).as_deref() != Some("run") {
+        return None;
+    }
+    let invalid: Vec<String> = match error.get(ContextKind::InvalidArg) {
+        Some(ContextValue::String(arg)) => vec![arg.clone()],
+        Some(ContextValue::Strings(args)) => args.clone(),
+        _ => vec![],
+    };
+    match error.kind() {
+        // An argument after the options that is not one: the command.
+        ErrorKind::UnknownArgument => invalid
+            .first()
+            .filter(|arg| !arg.starts_with('-'))
+            .map(|arg| format!("put the command after `--`: mayi run [OPTIONS] -- {arg} …")),
+        ErrorKind::MissingRequiredArgument if invalid.iter().any(|arg| arg.starts_with("<COMMAND>")) => {
+            Some("put the command to run after `--`: mayi run -s NAME -r \"why\" -- COMMAND [ARGS…]".into())
+        }
+        _ => None,
+    }
+}
+
 fn main() -> ExitCode {
-    let result = match Cli::parse().command {
+    let cli = match arguments() {
+        Ok(cli) => cli,
+        Err(code) => return code,
+    };
+    let result = match cli.command {
         Cmd::Run { secrets, aws, reason, agent, session, wait, timeout, remote, command } => {
             run(secrets, aws, reason, agent, session, Patience::secs(wait, timeout), remote, command)
         }

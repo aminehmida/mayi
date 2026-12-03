@@ -139,6 +139,32 @@ fn the_owner_saying_no_is_77_and_said_once() {
     assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "ran", ""));
 }
 
+#[test]
+fn bad_arguments_are_64_with_a_mayi_line() {
+    let device = device();
+    let dir = device.dir.path();
+    let (code, _, err) = mayi(dir, &["run", "-s", "TOKEN", "-r", "a test", "printf", "hi"]);
+    assert_eq!(code, Some(64), "{err}");
+    assert!(err.starts_with("mayi: unexpected argument 'printf' found"), "{err}");
+    assert!(err.ends_with("mayi: put the command after `--`: mayi run [OPTIONS] -- printf …\n"), "{err}");
+
+    for args in [
+        &["run", "-s", "TOKEN", "--", "true"][..],
+        &["run", "-s", "TOKEN", "-r", "a test"],
+        &["run", "-s", "TOKEN", "-r", "a test", "--wait", "soon", "--", "true"],
+        &["nope"],
+        &[],
+    ] {
+        let (code, _, err) = mayi(dir, args);
+        assert_eq!(code, Some(64), "{args:?}: {err}");
+        assert!(err.lines().any(|l| l.starts_with("mayi: ")), "{args:?}: {err}");
+    }
+    let (code, _, _) = mayi(dir, &["run", "--help"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(mayi(dir, &["--version"]).0, Some(0));
+    assert_eq!(device.owner.asked.load(Ordering::SeqCst), 0);
+}
+
 /// A device that answers every run with `reply`, as written.
 fn device_answering(reply: &'static str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
