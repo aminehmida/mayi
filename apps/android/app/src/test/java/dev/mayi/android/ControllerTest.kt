@@ -249,6 +249,19 @@ class ControllerTest {
     }
 
     @Test
+    fun aNewRecoveryKeyReplacesTheListedOne() {
+        val (phone, _) = phone(TestKeys())
+        assertTrue(phone.state.devices.none { it.recovery })
+        phone.createRecoveryKey().getOrThrow()
+        val first = phone.state.devices.single { it.recovery && !it.removed }
+        // Devices offers "Replace recovery key" from here on, and confirms first.
+        phone.createRecoveryKey().getOrThrow()
+        val second = phone.state.devices.single { it.recovery && !it.removed }
+        assertTrue(first.id != second.id)
+        assertTrue(phone.state.devices.single { it.id == first.id }.removed)
+    }
+
+    @Test
     fun aNewSecretCannotTakeAStoredName() {
         val (phone, _) = phone(TestKeys())
         assertNull(phone.saveSecret("TOKEN", 3u, mapOf("value" to "abc"), emptyList(), 900u))

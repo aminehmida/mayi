@@ -1901,6 +1901,8 @@ private fun Devices(
     var removing by remember { mutableStateOf<DeviceInfo?>(null) }
     var advice by remember { mutableStateOf<String?>(null) }
     var recoveryKey by remember { mutableStateOf<String?>(null) }
+    val hasRecoveryKey = state.devices.any { it.recovery && !it.removed }
+    var confirmReplaceKey by remember { mutableStateOf(false) }
     var confirmJoin by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     /** The machine, or the device whose agents, whose ACL is being edited. */
@@ -1937,9 +1939,10 @@ private fun Devices(
             },
             onRecovery = {
                 setAdding(false)
-                createRecoveryKey()
+                if (hasRecoveryKey) confirmReplaceKey = true else createRecoveryKey()
             },
             onDismiss = { setAdding(false) },
+            replacesRecoveryKey = hasRecoveryKey,
         )
     }
     if (addingDevice) AddDevice(app, controller, state, scan) { addingDevice = false }
@@ -2033,7 +2036,7 @@ private fun Devices(
             )
         }
         // Until there is one, a nudge: without it, losing every device loses the vault.
-        if (state.devices.none { it.recovery && !it.removed }) {
+        if (!hasRecoveryKey) {
             item {
                 ListItem(
                     leadingContent = { Icon(Icons.Outlined.Key, contentDescription = null, tint = scheme.onSurfaceVariant) },
@@ -2139,12 +2142,34 @@ private fun Devices(
             dismissButton = { TextButton(onClick = { confirmJoin = false }) { Text("Cancel") } },
         )
     }
+    if (confirmReplaceKey) {
+        // The core drops the old key's level 4 wraps, but it keeps the vault
+        // key it was given (see a_new_recovery_key_replaces_the_old_one).
+        AlertDialog(
+            onDismissRequest = { confirmReplaceKey = false },
+            title = { Text("Replace your recovery key?") },
+            text = { Text("The old key stops opening level 4 secrets, but it still opens the rest of the vault. Destroy it, or keep it as safe as the new one.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmReplaceKey = false
+                    createRecoveryKey()
+                }) { Text("Replace", color = scheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmReplaceKey = false }) { Text("Cancel") } },
+        )
+    }
 }
 
-/** What the Add button on Devices adds: a machine that asks, or a device that holds the vault. */
+/**
+ * What the Add button on Devices adds: a machine that asks, or a device that
+ * holds the vault. [replacesRecoveryKey]: there is one already, so a new one
+ * would replace it.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AddChoice(onPair: () -> Unit, onDevice: () -> Unit, onRecovery: () -> Unit, onDismiss: () -> Unit) {
+private fun AddChoice(
+    onPair: () -> Unit, onDevice: () -> Unit, onRecovery: () -> Unit, onDismiss: () -> Unit, replacesRecoveryKey: Boolean,
+) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.padding(bottom = 28.dp)) {
             Text("Add", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
@@ -2164,7 +2189,7 @@ private fun AddChoice(onPair: () -> Unit, onDevice: () -> Unit, onRecovery: () -
             )
             ListItem(
                 leadingContent = { Icon(Icons.Outlined.Key, contentDescription = null) },
-                headlineContent = { Text("Create a recovery key") },
+                headlineContent = { Text(if (replacesRecoveryKey) "Replace recovery key" else "Create a recovery key") },
                 supportingContent = { Text("Kept offline by you. It restores the vault if you lose your devices.") },
                 modifier = Modifier.clickable(onClick = onRecovery),
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
