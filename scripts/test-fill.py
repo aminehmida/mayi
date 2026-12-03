@@ -392,7 +392,7 @@ def main():
         h.check("another host refused", r.returncode == 65 and f"is for {site}" in r.stderr, r.stderr)
 
         r = h.run("mayi", "run", "-s", "P=test-login/password", "-r", "read it", "--", "env")
-        h.check("a login cannot go to a command", r.returncode == 77 and "is a login" in r.stderr, r.stderr)
+        h.check("a login cannot go to a command", r.returncode == 64 and "is a login" in r.stderr, r.stderr)
         r = h.run("mayi", "fill", "PLAIN", "-r", "fill a plain secret")
         h.check("a plain secret cannot be typed into a page", r.returncode == 64 and "is not a login" in r.stderr, r.stderr)
 

@@ -304,7 +304,7 @@ class ControllerTest {
         val listed = mayi("list").out
         assertTrue(listed, listed.contains("github\tlevel 3\tpassword,totp,username\tlogin for github.com"))
         val run = mayi("run", "-s", "P=github/password", "-r", "read it", "--", "true")
-        assertEquals(77, run.status)
+        assertEquals(64, run.status)
         assertTrue(run.err, run.err.contains("github is a login"))
         assertTrue("refused before any prompt", controller.state.pending.isEmpty())
     }
