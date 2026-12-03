@@ -279,6 +279,25 @@ import Testing
         #expect(values["totp"] == "JBSW Y3DP")
     }
 
+    /// Saving under a name in use replaces that secret, value, level and
+    /// rules alike, so adding refuses it and points to editing instead.
+    @Test func aNameInUseIsEditedRatherThanAddedAgain() {
+        #expect(
+            SecretDraft.nameTaken("DB", among: [stored, storedLogin])
+                == "A secret called DB already exists. Edit it instead.")
+        #expect(
+            SecretDraft.nameTaken("github", among: [stored, storedLogin])
+                == "A login called github already exists. Edit it instead.")
+        #expect(SecretDraft.nameTaken("db", among: [stored]) == nil, "the vault tells names apart by case")
+        #expect(SecretDraft.nameTaken("TOKEN", among: [stored]) == nil)
+
+        var draft = SecretDraft()
+        draft.name = " DB "
+        draft.fields[0].value = "x"
+        #expect(draft.change(existing: nil).map(\.name) == .success("DB"), "checked as it is saved, trimmed")
+        #expect(SecretDraft(editing: stored).change(existing: stored).map(\.name) == .success("DB"))
+    }
+
     @Test func editingALoginWithoutValuesChangesOnlyItsWebsites() {
         var draft = SecretDraft(editing: storedLogin)
         #expect(draft.login && draft.sitesText == "github.com")

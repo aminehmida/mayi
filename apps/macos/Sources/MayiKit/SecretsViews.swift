@@ -800,6 +800,8 @@ struct AddSheet: View {
                 tags: model.tags,
                 usableBy: { name, tags in model.usableBy(name: name, tags: tags) },
                 onSave: { change in
+                    // Saving under a name in use would replace that secret.
+                    if let taken = SecretDraft.nameTaken(change.name, among: model.secrets) { return taken.message }
                     let problem = await model.save(change)
                     if problem == nil { onDone() }
                     return problem

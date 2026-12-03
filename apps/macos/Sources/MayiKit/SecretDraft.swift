@@ -159,6 +159,24 @@ public struct SecretDraft: Equatable {
         return .success(
             .put(name: name, level: level, values: values, allow: [], maxGrantSecs: maxGrantSecs, login: true, sites: sites, tags: tags))
     }
+
+    /// Why a new secret cannot be added as `name`, if it cannot. The vault
+    /// replaces whatever has the same name, value, level and rules alike, so
+    /// a name in use is edited rather than added again.
+    public static func nameTaken(_ name: String, among secrets: [SecretRecord]) -> DraftError? {
+        guard let taken = secrets.first(where: { $0.name == name }) else { return nil }
+        let what = taken.aws != nil ? "An AWS sign-in" : taken.login ? "A login" : "A secret"
+        return DraftError(stringLiteral: "\(what) called \(name) already exists. Edit it instead.")
+    }
+}
+
+extension SecretDraft.Change {
+    /// The name of the secret it saves.
+    public var name: String {
+        switch self {
+        case .put(let name, _, _, _, _, _, _, _), .rules(let name, _, _, _, _): return name
+        }
+    }
 }
 
 public struct DraftError: Error, Equatable, ExpressibleByStringLiteral {
