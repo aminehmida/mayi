@@ -253,6 +253,18 @@ class MainActivity : FragmentActivity() {
         super.onPause()
     }
 
+    /**
+     * Rotation, a switch to dark or light, a new font size and the like no
+     * longer recreate the activity (configChanges in the manifest), which
+     * would lose what is being typed or shown. Compose redraws for them, and
+     * enableEdgeToEdge sets the system bars again; the window's own ground,
+     * from the theme, is set here.
+     */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        window.setBackgroundDrawableResource(if (newConfig.isNightModeActive) R.color.ground_dark else R.color.ground_light)
+    }
+
     private fun scan(onToken: (String) -> Unit) {
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             scanning.value = onToken
@@ -1985,7 +1997,8 @@ private fun Devices(
     var revoking by remember { mutableStateOf<MachineRecord?>(null) }
     /** What was done ("Removed", "Revoked"), and the secrets to rotate because of it. */
     var advice by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var recoveryKey by remember { mutableStateOf<String?>(null) }
+    /** Shown until saved; held by the app, so it outlives this screen. */
+    var recoveryKey by app.newRecoveryKey
     val hasRecoveryKey = state.devices.any { it.recovery && !it.removed }
     var confirmReplaceKey by remember { mutableStateOf(false) }
     var confirmJoin by remember { mutableStateOf(false) }

@@ -112,6 +112,13 @@ class MayiApp : Application() {
         unlocked = false
     }
 
+    /**
+     * A recovery key just made, until the owner says it is saved. It is not
+     * stored and cannot be shown again, so it is kept here, in memory only,
+     * rather than by the screen that shows it, which Android may recreate.
+     */
+    val newRecoveryKey = androidx.compose.runtime.mutableStateOf<String?>(null)
+
     /** Whether this phone can hold a vault at all: it needs a strong biometric. */
     val biometricsReady: Boolean
         get() = BiometricManager.from(this).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
