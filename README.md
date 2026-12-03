@@ -28,7 +28,7 @@ token proxy) is planned in [docs/providers.md](docs/providers.md).
 
 <!-- release version: scripts/publish.py rewrites it from here -->
 
-The current release is an alpha, `v0.1.0-alpha.14`. Downloads are on the
+The current release is an alpha, `v0.1.0-alpha.15`. Downloads are on the
 [releases page](https://github.com/aminehmida/mayi/releases).
 
 ### Mac (Homebrew)
@@ -52,8 +52,8 @@ server or a Mac without the app (macOS on Apple silicon, Linux on x86_64 or
 ARM). Without Homebrew, the Linux builds are static binaries:
 
 ```sh
-curl -fsSL https://github.com/aminehmida/mayi/releases/download/v0.1.0-alpha.14/mayi-0.1.0-alpha.14-x86_64-unknown-linux-musl.tar.gz | tar xz
-sudo install mayi-0.1.0-alpha.14-x86_64-unknown-linux-musl/mayi /usr/local/bin/
+curl -fsSL https://github.com/aminehmida/mayi/releases/download/v0.1.0-alpha.15/mayi-0.1.0-alpha.15-x86_64-unknown-linux-musl.tar.gz | tar xz
+sudo install mayi-0.1.0-alpha.15-x86_64-unknown-linux-musl/mayi /usr/local/bin/
 ```
 
 <!-- release version: to here -->
