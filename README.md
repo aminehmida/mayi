@@ -21,8 +21,8 @@ it protects and where it stops is in the [threat model](docs/threat-model.md);
 how the pieces talk is in the [protocol](docs/protocol.md). Nothing has been
 audited, and several things have only been tested with stand-ins for real
 hardware: see [docs/manual-checks.md](docs/manual-checks.md) before trusting
-it with secrets that matter. What comes next (AWS SSO, SSH signing, a token
-proxy) is planned in [docs/providers.md](docs/providers.md).
+it with secrets that matter. What comes after AWS sign-ins (SSH signing, a
+token proxy) is planned in [docs/providers.md](docs/providers.md).
 
 ## Install
 
@@ -228,9 +228,9 @@ removes the sign-in the AWS CLI saved in a plain file, which any program
 could read, and adds the profiles to `~/.aws/config`.
 
 ```sh
-aws s3 ls --profile mawaqit-production-ro          # level 1: answers at once
-aws s3 rm s3://… --profile mawaqit-production-admin  # level 4: Touch ID, showing this command
-mayi run --aws mawaqit/production-ro -r "List the buckets" -- aws s3 ls
+aws s3 ls --profile acme-production-ro          # level 1: answers at once
+aws s3 rm s3://… --profile acme-production-admin  # level 4: Touch ID, showing this command
+mayi run --aws acme/production-ro -r "List the buckets" -- aws s3 ls
 ```
 
 The profiles run `mayi aws credentials` for each command (AWS's
