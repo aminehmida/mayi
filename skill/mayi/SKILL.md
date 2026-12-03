@@ -45,6 +45,12 @@ mayi run -s GITHUB_TOKEN -r "List open pull requests for the release notes" -- g
   `mayi run -s API_KEY -r "..." -- sh -c 'curl -H "Authorization: Bearer $API_KEY" https://api.example.com/v1/items'`
 - The command's own exit code is returned. Output passes through with any
   secret value replaced by `[masked]`.
+- If `mayi` is interrupted while the command runs (SIGINT, SIGTERM or
+  SIGHUP, as when your tool cancels it or times out), it passes the signal
+  on, waits for the command, and exits with its code (143 if SIGTERM ended
+  it). A command still running 10 seconds later, or at a second signal, is
+  killed (137). Before the user has answered, `mayi` ends at once and the
+  request is withdrawn.
 
 ## Use AWS
 

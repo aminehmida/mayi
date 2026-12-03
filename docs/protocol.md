@@ -33,7 +33,11 @@ Device to requester:
 
 A connection carries at most one `run`. After `released`, the requester keeps
 the connection open until the command ends, so the device can send `stop`,
-then sends `done`. A requester that closes the connection before a decision
+then sends `done`. On `stop`, `mayi` sends the command SIGTERM; interrupted
+itself (SIGINT, SIGTERM, SIGHUP), it passes the signal on, except a
+terminal's Ctrl-C and hangup, which reach a command on that terminal
+directly. Either way it kills the command if it is still running 10 seconds
+later, or at the next signal, and sends `done` once it has ended. A requester that closes the connection before a decision
 withdraws its request, and any prompt for it is taken down.
 
 `cwd`, `reason`, `agent`, `session` and `host` are whatever the requester
