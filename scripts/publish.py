@@ -7,7 +7,8 @@
    version has a suffix such as -alpha.1), with dist/VERSION/* attached and
    docs/releases/vVERSION.md as its notes. The tag must already be pushed.
 2. Rewrites Formula/mayi-cli.rb and Casks/mayi.rb to download the new files,
-   with their checksums. Commit and push those afterwards: the tap reads the
+   with their checksums, and the version in README.md's install section (see
+   readme() below). Commit and push those afterwards: the tap reads the
    default branch.
 
 gh acts as aminehmida (`gh auth token --user aminehmida`) unless GH_TOKEN is set.
@@ -24,6 +25,13 @@ import sys
 REPO = "aminehmida/mayi"
 OWNER = REPO.split("/")[0]
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+# The README's install section names the current release. Between these two
+# comments, every vVERSION and mayi-VERSION is set to the new version; the rest
+# of the README is left alone, so a version given there as history stays.
+README_START = "<!-- release version: scripts/publish.py rewrites it from here -->"
+README_END = "<!-- release version: to here -->"
+README_VERSION = re.compile(r"(\bv|\b[Mm]ayi-)\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?")
 
 
 def gh(*args, capture=True):
@@ -128,6 +136,24 @@ end
 '''
 
 
+def readme(text, version):
+    """text, README.md, with the versions between its markers set to version.
+
+    Exits if the markers are missing or name no version, so a reworded
+    README fails before anything is published instead of going stale.
+    """
+    if text.count(README_START) != 1 or text.count(README_END) != 1:
+        sys.exit(f"README.md needs one {README_START!r} and one {README_END!r}")
+    start = text.index(README_START) + len(README_START)
+    end = text.index(README_END)
+    if end < start:
+        sys.exit(f"README.md has {README_END!r} before {README_START!r}")
+    region, count = README_VERSION.subn(lambda m: m.group(1) + version, text[start:end])
+    if count == 0:
+        sys.exit("README.md names no vVERSION or mayi-VERSION between its release version comments")
+    return text[:start] + region + text[end:]
+
+
 def main():
     cargo = (ROOT / "Cargo.toml").read_text()
     version = re.search(r'^version = "(.+)"$', cargo, re.M).group(1)
@@ -137,6 +163,7 @@ def main():
     files = sorted(p for p in dist.iterdir() if p.is_file())
     if not files or not notes.exists():
         sys.exit(f"need {dist} (scripts/release.sh) and {notes}")
+    new_readme = readme((ROOT / "README.md").read_text(), version)
 
     existing = gh("release", "list", "-R", REPO, "--json", "tagName", "-q", ".[].tagName").split()
     if tag not in existing:
@@ -158,8 +185,9 @@ def main():
     (ROOT / "Casks").mkdir(exist_ok=True)
     (ROOT / "Formula" / "mayi-cli.rb").write_text(formula(version, assets, sums))
     (ROOT / "Casks" / "mayi.rb").write_text(cask(version, assets, sums))
+    (ROOT / "README.md").write_text(new_readme)
     print(f"Released {tag}: {release['html_url']}")
-    print("Wrote Formula/mayi-cli.rb and Casks/mayi.rb; commit and push them.")
+    print("Wrote Formula/mayi-cli.rb, Casks/mayi.rb and README.md; commit and push them.")
 
 
 if __name__ == "__main__":

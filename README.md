@@ -26,7 +26,9 @@ proxy) is planned in [docs/providers.md](docs/providers.md).
 
 ## Install
 
-The current release is an alpha, `v0.1.0-alpha.3`. Downloads are on the
+<!-- release version: scripts/publish.py rewrites it from here -->
+
+The current release is an alpha, `v0.1.0-alpha.14`. Downloads are on the
 [releases page](https://github.com/aminehmida/mayi/releases).
 
 ### Mac (Homebrew)
@@ -50,9 +52,11 @@ server or a Mac without the app (macOS on Apple silicon, Linux on x86_64 or
 ARM). Without Homebrew, the Linux builds are static binaries:
 
 ```sh
-curl -fsSL https://github.com/aminehmida/mayi/releases/download/v0.1.0-alpha.3/mayi-0.1.0-alpha.3-x86_64-unknown-linux-musl.tar.gz | tar xz
-sudo install mayi-0.1.0-alpha.3-x86_64-unknown-linux-musl/mayi /usr/local/bin/
+curl -fsSL https://github.com/aminehmida/mayi/releases/download/v0.1.0-alpha.14/mayi-0.1.0-alpha.14-x86_64-unknown-linux-musl.tar.gz | tar xz
+sudo install mayi-0.1.0-alpha.14-x86_64-unknown-linux-musl/mayi /usr/local/bin/
 ```
+
+<!-- release version: to here -->
 
 ### Android (Obtainium)
 
@@ -75,18 +79,24 @@ git tag vVERSION && git push origin vVERSION
 
 Pushing the tag runs [the release workflow](.github/workflows/release.yml)
 on a macOS runner: it builds every file with `scripts/release.sh`, publishes
-the GitHub release with `scripts/publish.py`, and commits the Homebrew update
-to `main`. Started by hand from the Actions tab, it builds without
-publishing and attaches the files to the run.
+the GitHub release with `scripts/publish.py`, and commits the Homebrew update,
+with the new version in [Install](#install), to `main`. Started by hand from
+the Actions tab, it builds without publishing and attaches the files to the
+run.
 
 By hand instead, on a Mac with the Android SDK:
 
 ```sh
 scripts/release.sh                       # builds everything into dist/VERSION
 git tag vVERSION && git push origin vVERSION
-scripts/publish.py                       # GitHub release, then rewrites Formula/ and Casks/
+scripts/publish.py                       # GitHub release, then rewrites Formula/, Casks/ and Install
 git commit -am "Point Homebrew at VERSION" && git push
 ```
+
+In this README, `publish.py` changes only the versions between the two
+"release version" comments in Install; a version named anywhere else stays
+as written. If those comments are gone, or name no version, it stops before
+publishing anything.
 
 The Android signing key is `~/.android/mayi-release.jks`. `release.sh` reads
 its password from `MAYI_KEYSTORE_PASSWORD`, or else the keychain item
