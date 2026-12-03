@@ -134,7 +134,7 @@ import Testing
             id: "r", name: "Recovery key", addresses: [], port: 0, removed: false, thisDevice: false, recovery: true,
             agentsAcl: nil)
         #expect(DevicesView.removeTitle(key) == "Remove the recovery key?")
-        #expect(DevicesView.removeMessage(key).contains("can still read the secrets below level 4"))
+        #expect(DevicesView.removeMessage(key).contains("it still opens the rest of the vault"))
     }
 
     @Test func aRecoveryKeyRestoresAMacWhoseKeysChanged() async throws {

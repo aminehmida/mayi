@@ -200,7 +200,7 @@ public struct DevicesView: View {
     /// given, so it is not harmless.
     static func removeMessage(_ device: DeviceInfo) -> String {
         device.recovery
-            ? "It stops receiving new level 4 secrets. With a copy of the vault file it can still read the secrets below level 4, so destroy it."
+            ? "It stops opening level 4 secrets, but it still opens the rest of the vault. Destroy it, or keep it somewhere safe."
             : "It stops receiving secrets and answering requests. It keeps what it could already read, so those secrets are marked to be replaced."
     }
 
@@ -324,7 +324,7 @@ public struct DevicesView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(
-                "The old key stops receiving new level 4 secrets. With a copy of the vault file it can still read the secrets below level 4, so destroy it once the new one is saved."
+                "The old key stops opening level 4 secrets, but it still opens the rest of the vault. Destroy it, or keep it as safe as the new one."
             )
         }
         .confirmationDialog("Join another vault?", isPresented: $confirmJoin) {
