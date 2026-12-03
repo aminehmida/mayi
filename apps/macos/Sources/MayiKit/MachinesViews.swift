@@ -61,6 +61,7 @@ public struct MachinesView: View {
     @State private var selection: String?
     @State private var showPairing = false
     @State private var aclTarget: AclTarget?
+    @State private var confirmRevoke: MachineRecord?
     @State private var error: String?
 
     public init(model: AppModel) {
@@ -197,7 +198,7 @@ public struct MachinesView: View {
                 .disabled(selectedAgents == nil && (selectedMachine == nil || selectedMachine?.revoked == true))
                 .help("Choose which secrets the selected machine may use")
                 Button {
-                    if let selectedMachine { error = model.revokeMachine(id: selectedMachine.id) }
+                    confirmRevoke = selectedMachine
                 } label: {
                     Label("Revoke", systemImage: "minus.circle")
                 }
@@ -208,6 +209,18 @@ public struct MachinesView: View {
                 }
                 .help("Pair a machine")
             }
+        }
+        .confirmationDialog(
+            "Revoke \(confirmRevoke?.name ?? "")?",
+            isPresented: Binding(get: { confirmRevoke != nil }, set: { if !$0 { confirmRevoke = nil } }),
+            presenting: confirmRevoke
+        ) { machine in
+            Button("Revoke", role: .destructive) { error = model.revokeMachine(id: machine.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text(
+                "Agents on it can no longer ask for secrets. It may still have the ones it was given, so those are marked to be replaced."
+            )
         }
         .alert("Revoked", isPresented: .constant(model.rotationAdvice != nil)) {
             Button("OK") { model.rotationAdvice = nil }
