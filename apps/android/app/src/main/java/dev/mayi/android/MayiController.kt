@@ -18,6 +18,7 @@ import dev.mayi.ffi.RevealedSecret
 import dev.mayi.ffi.SecretRecord
 import dev.mayi.ffi.UiDelegate
 import dev.mayi.ffi.VaultDevice
+import dev.mayi.ffi.VaultJoin
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -370,6 +371,31 @@ class MayiController(
     fun startEnrolment(ttlSecs: ULong): Result<String> {
         update { it.copy(lastDeviceAdded = null) }
         return result { it.startEnrolment(emptyList(), ttlSecs) }
+    }
+
+    /** A join waiting for the owner to agree to what it will do. */
+    private var pendingJoin: VaultJoin? = null
+
+    /**
+     * Starts joining another device's vault with its invitation, keeping
+     * this phone's secrets: returns what it will do. Blocks.
+     */
+    fun prepareJoin(token: String): Result<VaultJoin> {
+        cancelJoin()
+        return result { it.prepareJoin(token.trim()) }.onSuccess { pendingJoin = it }
+    }
+
+    /** Does it; returns whether the app must restart. Blocks: may ask for a fingerprint. */
+    fun finishJoin(): Result<Boolean> {
+        val join = pendingJoin ?: return Result.failure(IllegalStateException("This join has ended; start again."))
+        pendingJoin = null
+        return result { join.finish() }
+    }
+
+    /** Gives up, leaving this phone's vault as it is. */
+    fun cancelJoin() {
+        pendingJoin?.cancel()
+        pendingJoin = null
     }
 
     fun cancelInvitation() {

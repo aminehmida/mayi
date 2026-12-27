@@ -177,6 +177,20 @@ import Testing
             name: "enrolment")
     }
 
+    @Test func joining() async throws {
+        try await snapshot(
+            JoinSheet(
+                lines: [
+                    "2 secrets added to this device: GITHUB_TOKEN, STRIPE", "1 secret added to MacBook: OPENAI_KEY",
+                    "Both have a PROD_DB: this device\u{2019}s is kept as PROD_DB-phone",
+                ],
+                device: "MacBook", onPrepare: { _ in nil }, onFinish: { nil }, onStartFresh: {}, onClose: {}),
+            name: "join-preview", dark: false)
+        try await snapshot(
+            JoinSheet(lines: nil, device: "", onPrepare: { _ in nil }, onFinish: { nil }, onStartFresh: {}, onClose: {}),
+            name: "join", dark: false)
+    }
+
     /// The real window gets the toolbar buttons the SwiftUI views ask for.
     /// Without them there would be no way to add a secret.
     @Test func mainWindowHasItsToolbar() async throws {

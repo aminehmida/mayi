@@ -1782,6 +1782,107 @@ private fun AddDevice(
     }
 }
 
+/**
+ * Joining another device's vault while this phone has one: its invitation,
+ * then what joining will do, before it is done.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun JoinVault(
+    app: MayiApp, controller: MayiController, scan: ((String) -> Unit) -> Unit, onStartFresh: () -> Unit,
+    onRestart: () -> Unit, onClose: () -> Unit,
+) {
+    var token by remember { mutableStateOf("") }
+    /** The device joined, and what joining will do. */
+    var plan by remember { mutableStateOf<Pair<String, List<String>>?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scheme = MaterialTheme.colorScheme
+    val prepare = { text: String ->
+        busy = true
+        error = null
+        Thread {
+            if (!app.unlock("Join another vault")) {
+                error = "Joining another vault needs your fingerprint."
+            } else {
+                controller.prepareJoin(text).onSuccess { plan = it.device() to it.lines() }.onFailure { error = it.message }
+            }
+            busy = false
+        }.start()
+    }
+    val finish = {
+        busy = true
+        error = null
+        Thread {
+            controller.finishJoin()
+                .onSuccess { restart ->
+                    if (restart) {
+                        onRestart()
+                    } else {
+                        controller.sync()
+                        onClose()
+                    }
+                }
+                .onFailure {
+                    error = it.message
+                    plan = null
+                }
+            busy = false
+        }.start()
+    }
+    val close = {
+        controller.cancelJoin()
+        onClose()
+    }
+    ModalBottomSheet(
+        onDismissRequest = { if (!busy) close() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !busy }),
+    ) {
+        Column(
+            Modifier.padding(horizontal = 24.dp).padding(bottom = 28.dp).imePadding().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            val shown = plan
+            if (shown == null) {
+                Text("Join another vault", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "On the other device, choose Devices, Add a device, and show its invitation. You see what will change before anything does.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Button(onClick = { scan { prepare(it) } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Scan invitation")
+                }
+                OutlinedTextField(
+                    token, { token = it }, Modifier.fillMaxWidth(), label = { Text("Or enter it as text") },
+                    placeholder = { Text("mayid1.…") }, textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                    enabled = !busy, minLines = 2,
+                )
+            } else {
+                Text("Join ${shown.first}’s vault?", style = MaterialTheme.typography.titleLarge)
+                shown.second.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                Text(
+                    "If you cancel, ${shown.first} still lists this phone: remove it there.",
+                    style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
+                )
+            }
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = scheme.error) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (shown == null) TextButton(onClick = onStartFresh, enabled = !busy) { Text("Start fresh instead") }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = close, enabled = !busy) { Text("Cancel") }
+                if (shown == null) {
+                    Button(onClick = { prepare(token) }, enabled = !busy && token.isNotBlank()) { Text("Continue") }
+                } else {
+                    Button(onClick = finish, enabled = !busy) { Text("Join") }
+                }
+            }
+        }
+    }
+}
+
 /** An ACL being edited: every secret, or chosen tags and secrets. */
 private data class AclDraft(val all: Boolean = false, val tags: Set<String> = emptySet(), val secrets: Set<String> = emptySet()) {
     val record get() = AclRecord(all, tags.sortedWith(String.CASE_INSENSITIVE_ORDER), secrets.sorted())
@@ -2076,6 +2177,7 @@ private fun Devices(
     val hasRecoveryKey = state.devices.any { it.recovery && !it.removed }
     var confirmReplaceKey by remember { mutableStateOf(false) }
     var confirmJoin by remember { mutableStateOf(false) }
+    var joining by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     /** The machine, or the device whose agents, whose ACL is being edited. */
     var editingAcl by remember { mutableStateOf<Any?>(null) }
@@ -2118,6 +2220,16 @@ private fun Devices(
         )
     }
     if (addingDevice) AddDevice(app, controller, state, scan) { addingDevice = false }
+    if (joining) {
+        JoinVault(
+            app, controller, scan,
+            onStartFresh = {
+                joining = false
+                confirmJoin = true
+            },
+            onRestart = { activity?.let { app.restart(it) } },
+        ) { joining = false }
+    }
     if (pairing) PairMachine(app, controller, state) { pairing = false }
     recoveryKey?.let { RecoveryKey(it) { recoveryKey = null } }
     when (val target = editingAcl) {
@@ -2288,6 +2400,16 @@ private fun Devices(
                 },
             )
         }
+        if (state.vault == MayiController.VaultStatus.Open && !controller.vaultIsEmpty) {
+            item {
+                ListItem(
+                    leadingContent = { Icon(Icons.Outlined.PhoneAndroid, contentDescription = null) },
+                    headlineContent = { Text("Join another vault") },
+                    supportingContent = { Text("Use the vault of another device, or reconnect after being removed. Your secrets come along.") },
+                    modifier = Modifier.clickable { joining = true },
+                )
+            }
+        }
         item {
             Text(
                 "Mayi ${app.version}", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
@@ -2341,15 +2463,30 @@ private fun Devices(
         )
     }
     if (confirmJoin) {
+        val empty = controller.vaultIsEmpty
         AlertDialog(
             onDismissRequest = { confirmJoin = false },
-            title = { Text("Join another vault?") },
-            text = { Text("This phone’s empty vault is set aside, and Mayi restarts into setup.") },
+            title = { Text(if (empty) "Join another vault?" else "Start fresh without your secrets?") },
+            text = {
+                Text(
+                    if (empty) {
+                        "This phone’s empty vault is set aside, and Mayi restarts into setup."
+                    } else {
+                        "This phone stops using its vault, and Mayi restarts into setup. Your secrets here do not come " +
+                            "along, and you cannot open the old vault here again."
+                    },
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirmJoin = false
-                    error = activity?.let { app.setAsideEmptyVault(it) }
-                }) { Text("Restart and join") }
+                    if (empty) {
+                        error = activity?.let { app.setAsideEmptyVault(it) }
+                    } else {
+                        // Off the main thread: it waits for the fingerprint.
+                        Thread { error = activity?.let { app.setAsideVault(it) } }.start()
+                    }
+                }) { Text("Restart and join", color = if (empty) scheme.primary else scheme.error) }
             },
             dismissButton = { TextButton(onClick = { confirmJoin = false }) { Text("Cancel") } },
         )

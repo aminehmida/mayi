@@ -15,6 +15,7 @@ use mayi_core::broker::{Approval, Broker, Notice, Prompt, Requester, SignInNeede
 use mayi_core::crypto::Key;
 use mayi_core::grants::GrantScope;
 use mayi_core::hardware::HardwareKeys;
+use mayi_core::join::PendingJoin;
 use mayi_core::model::{Acl, AwsProfile, AwsSignIn, Destination, ItemMeta, Level, NewItem};
 use mayi_core::policy::{command_line, Rules};
 use mayi_core::server::{JoinCode, Server};
@@ -757,6 +758,50 @@ impl JoinInvitation {
     }
 }
 
+/// Joining another device's vault from a device that has one, waiting for
+/// the owner to agree to what it will do.
+#[derive(uniffi::Object)]
+pub struct VaultJoin {
+    same_vault: bool,
+    device: String,
+    lines: Vec<String>,
+    server: Arc<Server>,
+    pending: Mutex<Option<PendingJoin>>,
+}
+
+#[uniffi::export]
+impl VaultJoin {
+    /// Both devices hold the same vault, so the two copies are merged.
+    pub fn same_vault(&self) -> bool {
+        self.same_vault
+    }
+
+    /// The name of the device joined.
+    pub fn device(&self) -> String {
+        self.device.clone()
+    }
+
+    /// What joining will do, a sentence each.
+    pub fn lines(&self) -> Vec<String> {
+        self.lines.clone()
+    }
+
+    /// Does it. Blocks, and may ask for a fingerprint. Returns whether the
+    /// app must now restart, to open the joined vault.
+    pub fn finish(&self) -> Result<bool, MayiError> {
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let pending = pending.ok_or_else(|| MayiError::Failed { detail: "this join has ended; start again".into() })?;
+        Ok(pending.finish(self.server.broker().vault())?)
+    }
+
+    /// Gives up, leaving this device's vault as it is.
+    pub fn cancel(&self) {
+        if let Some(pending) = self.pending.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            pending.cancel();
+        }
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct VaultDevice {
     server: Arc<Server>,
@@ -780,6 +825,7 @@ impl VaultDevice {
         no_sigpipe();
         let path = Path::new(&vault_path);
         let keys: Arc<dyn HardwareKeys> = Arc::new(KeyAdapter(keys));
+        mayi_core::join::adopt_joined(path)?;
         let vault = if path.exists() {
             Vault::open(path, keys)?
         } else {
@@ -855,6 +901,20 @@ impl VaultDevice {
     /// secrets, and sends it the vault. Blocks until done; returns its name.
     pub fn add_device_by_code(&self, code: String) -> Result<String, MayiError> {
         Ok(self.server.add_device_by_code(&code)?)
+    }
+
+    /// Starts joining the vault of the device that made `token` ("Add a
+    /// device"), keeping this device's secrets. Changes none of them until
+    /// `VaultJoin.finish`. Blocks: the other device may ask its owner.
+    pub fn prepare_join(&self, token: String) -> Result<Arc<VaultJoin>, MayiError> {
+        let pending = PendingJoin::prepare(self.server.broker().vault(), token.trim())?;
+        Ok(Arc::new(VaultJoin {
+            same_vault: pending.preview().same_vault,
+            device: pending.preview().device.clone(),
+            lines: pending.preview().lines(),
+            server: self.server.clone(),
+            pending: Mutex::new(Some(pending)),
+        }))
     }
 
     /// Every device that ever held the vault, including removed ones.

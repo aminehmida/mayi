@@ -363,6 +363,26 @@ class ControllerTest {
     }
 
     @Test
+    fun devicesThatRemovedEachOtherReconnect() {
+        val (mac, _) = phone(TestKeys(), "mac")
+        assertNull(mac.saveSecret("OLD", 1u, mapOf("value" to "o"), emptyList(), 60u))
+        val keys = TestKeys()
+        joinVault(File(dir, "phone.db").path, "phone", keys, mac.device!!.startEnrolment(listOf("127.0.0.1"), 60u))
+        val (phone, _) = phone(keys)
+        mac.removeDevice(phone.state.devices.first { it.thisDevice }.id).getOrThrow()
+        phone.removeDevice(mac.state.devices.first { it.thisDevice }.id).getOrThrow()
+        assertNull(phone.saveSecret("P", 4u, mapOf("value" to "p"), emptyList(), 60u))
+
+        assertTrue("nothing prepared", phone.finishJoin().isFailure)
+        val join = phone.prepareJoin(mac.device!!.startEnrolment(listOf("127.0.0.1"), 60u)).getOrThrow()
+        assertTrue(join.sameVault())
+        assertEquals(listOf("1 secret added to mac: P"), join.lines())
+        assertEquals("no restart", false, phone.finishJoin().getOrThrow())
+        assertEquals(listOf("OLD", "P"), phone.state.secrets.map { it.name })
+        eventually("the Mac to have it") { mac.state.secrets.map { it.name } == listOf("OLD", "P") }
+    }
+
+    @Test
     fun thePhoneManagesTheVaultAsTheMacDoes() {
         val keys = TestKeys()
         val (phone, _) = phone(keys)

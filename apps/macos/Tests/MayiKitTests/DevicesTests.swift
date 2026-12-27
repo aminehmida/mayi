@@ -127,6 +127,80 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("full/vault.db").path))
     }
 
+    /// Two devices that removed each other reconnect, and each keeps what
+    /// only it had.
+    @Test func devicesThatRemovedEachOtherReconnect() async throws {
+        let dir = try scratch()
+        let mac = try model(dir, "mac", keys: TestKeys())
+        #expect(mac.saveSecret(name: "OLD", level: 1, values: ["value": "o"], allow: [], maxGrantSecs: 60) == nil)
+        #expect(await mac.startEnrolment() == nil)
+        let first = try #require(mac.enrolmentToken)
+        let phoneKeys = TestKeys()
+        let home = dir.appendingPathComponent("phone")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let path = home.appendingPathComponent("vault.db").path
+        try await Task.detached { try joinVault(vaultPath: path, deviceName: "phone", keys: phoneKeys, token: first) }.value
+        let phone = try model(dir, "phone", keys: phoneKeys)
+        #expect(mac.removeDevice(id: try #require(phone.devices.first { $0.thisDevice }).id) == nil)
+        #expect(phone.removeDevice(id: try #require(mac.devices.first { $0.thisDevice }).id) == nil)
+        #expect(mac.saveSecret(name: "M", level: 4, values: ["value": "m"], allow: [], maxGrantSecs: 60) == nil)
+        #expect(phone.saveSecret(name: "P", level: 4, values: ["value": "p"], allow: [], maxGrantSecs: 60) == nil)
+
+        #expect(await mac.startEnrolment() == nil)
+        #expect(await phone.prepareJoin(token: try #require(mac.enrolmentToken)) == nil)
+        let join = try #require(phone.pendingJoin)
+        #expect(join.sameVault())
+        #expect(join.lines() == ["1 secret added to this device: M", "1 secret added to mac: P"])
+        #expect(await phone.finishJoin() == nil)
+        #expect(phone.pendingJoin == nil)
+        #expect(phone.secrets.map(\.name) == ["M", "OLD", "P"])
+        try await eventually { mac.secrets.map(\.name) == ["M", "OLD", "P"] }
+        #expect(!phone.devices.contains { $0.removed } && !mac.devices.contains { $0.removed })
+    }
+
+    /// Another vault takes this one's place at the next start, with the
+    /// secrets of both.
+    @Test func joiningAnotherVaultBringsTheSecrets() async throws {
+        let dir = try scratch()
+        let mac = try model(dir, "mac", keys: TestKeys())
+        #expect(mac.saveSecret(name: "T", level: 1, values: ["value": "a"], allow: [], maxGrantSecs: 60) == nil)
+        let keys = TestKeys()
+        let other = try model(dir, "other", keys: keys)
+        #expect(other.saveSecret(name: "T", level: 1, values: ["value": "b"], allow: [], maxGrantSecs: 60) == nil)
+        var restarted = false
+        other.onRestart = { restarted = true }
+        #expect(await mac.startEnrolment() == nil)
+        #expect(await other.prepareJoin(token: try #require(mac.enrolmentToken)) == nil)
+        #expect(other.pendingJoin?.sameVault() == false)
+        #expect(await other.finishJoin() == nil)
+        #expect(restarted)
+        let paths = MayiPaths(
+            home: dir.appendingPathComponent("other"), socket: dir.appendingPathComponent("again.sock").path, port: 0,
+            advertise: ["127.0.0.1"])
+        let again = AppModel(presence: FixedPresence())
+        try again.start(keys: keys, paths: paths, deviceName: "other")
+        #expect(again.secrets.map(\.name) == ["T", "T-other"])
+        try await eventually { mac.secrets.map(\.name) == ["T", "T-other"] }
+    }
+
+    /// A Mac removed from its other devices still has a vault: it is set
+    /// aside only once the owner confirms, and kept.
+    @Test func aVaultInUseIsSetAsideOnlyByItsOwner() async throws {
+        let dir = try scratch()
+        let stranger = try model(dir, "stranger", keys: TestKeys(), presence: false)
+        #expect(stranger.saveSecret(name: "T", level: 1, values: ["value": "x"], allow: [], maxGrantSecs: 60) == nil)
+        #expect(await stranger.setAsideVault()?.contains("needs you to confirm") == true)
+        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("stranger/vault.db").path))
+
+        let owner = try model(dir, "owner", keys: TestKeys())
+        #expect(owner.saveSecret(name: "T", level: 1, values: ["value": "x"], allow: [], maxGrantSecs: 60) == nil)
+        #expect(await owner.setAsideVault() == nil)
+        let files = try FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("owner").path)
+        #expect(!files.contains("vault.db"))
+        #expect(files.contains { $0.hasPrefix("set-aside-") && $0.hasSuffix("-vault.db") }, "\(files)")
+        #expect(DevicesView.joinMessage(empty: false).contains("do not come along"))
+    }
+
     /// Removing asks first, in words that fit: a removed recovery key keeps
     /// the vault key it was given, so it is not called harmless.
     @Test func removingADeviceOrTheRecoveryKeySaysWhatHappens() {

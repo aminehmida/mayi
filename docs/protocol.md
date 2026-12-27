@@ -378,6 +378,33 @@ Removing a device marks its record removed: other devices stop syncing with
 it, refuse its tunnel key, drop its level 4 wraps and wrap no new ones to it.
 It keeps whatever it could already decrypt.
 
+A removed device can be added again. With the same hardware keys it has the
+same id, and the new record replaces the removed one. If it set its copy of
+the vault aside, its activity log starts empty, so at its first sync it
+continues numbering after the newest entry of its own the other device holds.
+
+### Joining with a vault of its own
+
+A device that already has a vault redeems an ordinary enrolment token, with
+its own tunnel key. All the work is on its side, so the inviting device may be
+an older version. The vault key it receives says which case it is:
+
+- **The same key:** two copies of one vault that parted. It sends an empty
+  digest to be sent everything, compares, and closes the connection; that is
+  the preview. To merge, it compares each secret with what both held at their
+  last sync. Changed on one side: that version wins. Changed on both: the
+  later one wins if the stamps prove it, else both are kept, its own under a
+  second name. Rotation notes do not count as changes, since a removal adds
+  one, with a new stamp, to every secret. It restamps the versions chosen,
+  clears the removed marks, wraps level 4 keys for the other device, and then
+  runs an ordinary sync.
+- **Another key:** it makes a copy of the other vault next to its own, adds its
+  secrets as new items (a second name where one is taken), syncs, and opens
+  that copy in place of its own when it next starts. Paired machines, other
+  devices, history and activity stay behind.
+
+The previous vault file is kept as `set-aside-<time>-vault.db`.
+
 ## Not covered yet
 
 - Discovery on the local network (mDNS). Devices rely on published

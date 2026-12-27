@@ -505,9 +505,9 @@ impl Server {
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Enrolment can wait for the owner's fingerprint on the other device.
-const ENROL_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const ENROL_TIMEOUT: Duration = Duration::from_secs(120);
 
-type Tunnel = (noise::NoiseReader<TcpStream>, noise::NoiseWriter<TcpStream>);
+pub(crate) type Tunnel = (noise::NoiseReader<TcpStream>, noise::NoiseWriter<TcpStream>);
 
 /// Opens a tunnel to another device through one of its addresses.
 fn dial_one(
@@ -535,7 +535,7 @@ fn dial_one(
 /// Opens a tunnel to another device, trying each of its addresses in turn.
 /// For one-time tokens: a second handshake with the same token must not
 /// reach the other side.
-fn dial(
+pub(crate) fn dial(
     addresses: &[String],
     port: u16,
     mode: u8,
@@ -561,7 +561,7 @@ const STAGGER: Duration = Duration::from_millis(250);
 /// answers first: all are tried, each a moment after the one before. At
 /// home the local network usually wins, away a VPN such as Tailscale, and
 /// either may be down. Tunnels that complete later are dropped.
-fn dial_device(addresses: &[String], port: u16, private: &[u8; 32], public: &[u8; 32]) -> io::Result<Tunnel> {
+pub(crate) fn dial_device(addresses: &[String], port: u16, private: &[u8; 32], public: &[u8; 32]) -> io::Result<Tunnel> {
     let (found, results) = std::sync::mpsc::channel();
     for (i, address) in addresses.iter().cloned().enumerate() {
         let (found, private, public) = (found.clone(), zeroize::Zeroizing::new(*private), *public);
@@ -582,7 +582,7 @@ fn dial_device(addresses: &[String], port: u16, private: &[u8; 32], public: &[u8
     Err(last)
 }
 
-fn sync_over(
+pub(crate) fn sync_over(
     vault: &crate::vault::Vault,
     addresses: &[String],
     port: u16,
@@ -640,7 +640,7 @@ fn admit_device<R: Read, W: Write>(
 
 /// The half of joining done by the new device: introduces itself and
 /// receives what it needs to open the vault.
-fn request_admission<R: Read, W: Write>(
+pub(crate) fn request_admission<R: Read, W: Write>(
     hw: &dyn HardwareKeys,
     device_name: &str,
     noise_public: &[u8; 32],
@@ -800,7 +800,9 @@ impl Server {
             TokenKind::Join => {}
             TokenKind::Device => {
                 return Err(crate::Error::Vault(
-                    "this is an invitation to join a vault; enter it on the new device instead".into(),
+                    "this is an invitation to join a vault; enter it on the new device instead. If that device already \
+                     has a vault, choose Join Another Vault under Devices there first"
+                        .into(),
                 ))
             }
             TokenKind::Machine => {

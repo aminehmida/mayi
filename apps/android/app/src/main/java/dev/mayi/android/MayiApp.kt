@@ -340,16 +340,36 @@ class MayiApp : Application() {
             return "Your vault is not open, so Mayi cannot tell whether it is empty, and will not set it aside."
         }
         if (!controller.vaultIsEmpty) return "This vault holds secrets or other devices, so Mayi will not replace it."
+        return moveVaultAside(activity)
+    }
+
+    /**
+     * Moves this phone's vault aside whatever it holds, once the owner
+     * confirms, to join another vault without its secrets. Blocks.
+     */
+    fun setAsideVault(activity: android.app.Activity): String? {
+        if (controller.state.vault != MayiController.VaultStatus.Open) return "Your vault is not open."
+        if (!authenticate("Set this phone’s vault aside")) return "Joining another vault needs your fingerprint."
+        return moveVaultAside(activity)
+    }
+
+    private fun moveVaultAside(activity: android.app.Activity): String? {
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT).format(java.util.Date())
         filesDir.listFiles { f -> f.name == "vault.db" || f.name.startsWith("vault.db-") }?.forEach {
             it.renameTo(File(filesDir, "set-aside-$stamp-${it.name}"))
         }
+        if (vaultFile.exists()) return "The vault file could not be set aside."
+        restart(activity)
+        return null
+    }
+
+    /** Starts the app afresh, into the vault it finds or setup. */
+    fun restart(activity: android.app.Activity) {
         stopService(Intent(this, VaultService::class.java))
         // The core keeps its port open until the process ends, so start afresh.
         activity.startActivity(
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         Runtime.getRuntime().exit(0)
-        return null
     }
 
     /**

@@ -250,6 +250,12 @@ pub(crate) fn device_id(device_public: &[u8]) -> String {
     hex::encode(&Sha256::digest(device_public)[..8])
 }
 
+/// Unwraps a vault key wrapped to this device.
+fn open_vault_key(hw: &dyn HardwareKeys, device_pub: &[u8], wrapped: &[u8]) -> Result<Key> {
+    let shared = hw.device_ecdh(crypto::ecies_ephemeral(wrapped)?)?;
+    crypto::key_from_slice(&crypto::ecies_open(&shared, device_pub, &vk_aad(&device_id(device_pub)), wrapped)?)
+}
+
 fn vk_aad(device_id: &str) -> Vec<u8> {
     format!("mayi/vk/{device_id}").into_bytes()
 }
@@ -413,9 +419,7 @@ impl Vault {
         if id != bootstrap.device_id {
             return Err(Error::Vault("the enrolment was made for another device".into()));
         }
-        let shared = hw.device_ecdh(crypto::ecies_ephemeral(&bootstrap.wrapped_vk)?)?;
-        let vk = crypto::ecies_open(&shared, &device_pub, &vk_aad(&id), &bootstrap.wrapped_vk)?;
-        let vk = crypto::key_from_slice(&vk)?;
+        let vk = open_vault_key(&*hw, &device_pub, &bootstrap.wrapped_vk)?;
         let conn = new_database(path)?;
         let vault = Self { conn: Mutex::new(conn), vk, hw, device_id: id.clone() };
         // Version 0: the record the enrolling device wrote replaces this one
@@ -584,7 +588,7 @@ impl Vault {
 
     /// Seals `values` under a new data key and stores them with `meta` as a
     /// new version, keeping the previous one in history if `archive`.
-    fn write_item(&self, mut meta: ItemMeta, values: &SecretValues, archive: bool) -> Result<ItemMeta> {
+    pub(crate) fn write_item(&self, mut meta: ItemMeta, values: &SecretValues, archive: bool) -> Result<ItemMeta> {
         let id = meta.id.clone();
         let dk = crypto::random_key();
         // Level 4: one wrap per device, to its biometric key.
@@ -872,7 +876,7 @@ impl Vault {
 
     /// Unwraps level 4 data keys with one hardware call, so the user is
     /// asked once however many there are.
-    fn unwrap_biometric(
+    pub(crate) fn unwrap_biometric(
         &self,
         item_ids: &[&str],
         wrapped: &[&[u8]],
@@ -924,6 +928,25 @@ impl Vault {
         Ok(records)
     }
 
+    pub(crate) fn open_member(&self, id: &str, sealed: &[u8]) -> Result<DeviceRecord> {
+        let mut record: DeviceRecord = serde_json::from_slice(&crypto::open(&self.vk, &member_aad(id), sealed)?)?;
+        record.id = id.to_string();
+        Ok(record)
+    }
+
+    /// The vault key another device gave this one when admitting it.
+    pub(crate) fn unwrap_vault_key(&self, bootstrap: &Bootstrap) -> Result<Key> {
+        if bootstrap.device_id != self.device_id {
+            return Err(Error::Vault("the enrolment was made for another device".into()));
+        }
+        open_vault_key(&*self.hw, &crypto::normalize_public(&self.hw.device_public())?, &bootstrap.wrapped_vk)
+    }
+
+    /// A level 4 data key wrapped to a device's biometric key.
+    pub(crate) fn wrap_for(device: &DeviceRecord, item_id: &str, key: &[u8]) -> Result<Vec<u8>> {
+        crypto::ecies_seal(&unhex(&device.biometric_pub)?, &wrap_aad(item_id), key)
+    }
+
     pub(crate) fn this_device(&self) -> Result<DeviceRecord> {
         self.devices()?
             .into_iter()
@@ -937,7 +960,7 @@ impl Vault {
     }
 
     /// Rewrites a device record with a new version, keeping its wrapped key.
-    fn save_device(&self, record: &DeviceRecord) -> Result<()> {
+    pub(crate) fn save_device(&self, record: &DeviceRecord) -> Result<()> {
         let conn = self.conn();
         let wrapped_vk: Vec<u8> =
             conn.query_row("SELECT wrapped_vk FROM members WHERE id = ?1", [&record.id], |r| r.get(0))?;

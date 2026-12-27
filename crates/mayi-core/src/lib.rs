@@ -6,6 +6,8 @@ pub mod crypto;
 pub mod error;
 pub mod grants;
 pub mod hardware;
+#[cfg(unix)]
+pub mod join;
 pub mod model;
 pub mod policy;
 pub mod provider;

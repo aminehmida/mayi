@@ -368,6 +368,10 @@ would hand apps without a shell a way to run commands on your Mac.
   once. With it and the vault file, a Mac whose keys were lost (for example
   after its fingerprints changed) is restored at next launch. Anyone holding
   it and a copy of the vault file can read everything, so keep it offline.
+- **Two devices that removed each other:** on one, choose Devices → "Join
+  another vault" and give it the other's invitation (Devices → "Add a
+  Device"). Their copies are merged, after showing what will change. The same
+  brings a device's secrets into a different vault.
 - **A device or machine you no longer trust:** remove or revoke it in the
   app. Each secret it could read or was given gets a ⚠️ on every device;
   open the secret to see who may still have it. Replace the value at its

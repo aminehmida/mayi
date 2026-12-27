@@ -234,8 +234,69 @@ public final class AppModel: ObservableObject {
     /// Moves this Mac's empty vault aside, so that the next launch offers to
     /// join another. The file is kept, renamed, next to where it was.
     public func setAsideEmptyVault() -> String? {
-        guard let paths else { return "The vault is not open." }
         guard vaultIsEmpty else { return "This vault holds secrets or other devices, so Mayi will not replace it." }
+        return moveVaultAside()
+    }
+
+    /// A join waiting for the owner to agree to what it will do.
+    @Published public private(set) var pendingJoin: VaultJoin?
+
+    /// Starts joining another device's vault with its invitation, keeping
+    /// this Mac's secrets. What it will do lands in `pendingJoin`; returns an
+    /// error message on failure.
+    public func prepareJoin(token: String) async -> String? {
+        guard let device else { return "The vault is not open." }
+        guard await unlock(reason: "join another vault") else {
+            return "Joining another vault needs you to confirm, with Touch ID or your password."
+        }
+        // The other device reaches this one afterwards.
+        listenForMachines()
+        cancelJoin()
+        do {
+            pendingJoin = try await Task.detached { try device.prepareJoin(token: token) }.value
+            return nil
+        } catch {
+            return describe(error)
+        }
+    }
+
+    /// Does what `pendingJoin` says. Mayi restarts if the vault is another.
+    public func finishJoin() async -> String? {
+        guard let join = pendingJoin else { return "This join has ended; start again." }
+        do {
+            let restart = try await Task.detached { try join.finish() }.value
+            pendingJoin = nil
+            if restart {
+                onRestart?()
+            } else {
+                refresh()
+                syncNow()
+            }
+            return nil
+        } catch {
+            pendingJoin = nil
+            refresh()
+            return describe(error)
+        }
+    }
+
+    public func cancelJoin() {
+        pendingJoin?.cancel()
+        pendingJoin = nil
+    }
+
+    /// Moves this Mac's vault aside whatever it holds, once the owner
+    /// confirms, to join another vault without its secrets.
+    public func setAsideVault() async -> String? {
+        guard device != nil else { return "The vault is not open." }
+        guard await unlock(reason: "set this Mac\u{2019}s vault aside") else {
+            return "Joining another vault needs you to confirm, with Touch ID or your password."
+        }
+        return moveVaultAside()
+    }
+
+    private func moveVaultAside() -> String? {
+        guard let paths else { return "The vault is not open." }
         let format = DateFormatter()
         format.dateFormat = "yyyyMMdd-HHmmss"
         let stamp = format.string(from: Date())

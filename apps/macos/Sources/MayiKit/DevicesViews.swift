@@ -118,6 +118,102 @@ public struct EnrolmentSheet: View {
     }
 }
 
+/// Joining another device's vault while this Mac has one: its invitation,
+/// then what joining will do, before it is done.
+public struct JoinSheet: View {
+    /// What joining will do, once known.
+    let lines: [String]?
+    let device: String
+    let onPrepare: (String) async -> String?
+    let onFinish: () async -> String?
+    let onStartFresh: () -> Void
+    let onClose: () -> Void
+    @State private var token = ""
+    @State private var busy = false
+    @State private var error: String?
+
+    public init(
+        lines: [String]?, device: String, onPrepare: @escaping (String) async -> String?,
+        onFinish: @escaping () async -> String?, onStartFresh: @escaping () -> Void, onClose: @escaping () -> Void
+    ) {
+        self.lines = lines
+        self.device = device
+        self.onPrepare = onPrepare
+        self.onFinish = onFinish
+        self.onStartFresh = onStartFresh
+        self.onClose = onClose
+    }
+
+    private var trimmed: String { token.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func prepare() {
+        guard !trimmed.isEmpty, !busy else { return }
+        run { await onPrepare(trimmed) }
+    }
+
+    private func run(closing: Bool = false, _ action: @escaping () async -> String?) {
+        busy = true
+        error = nil
+        Task {
+            error = await action()
+            busy = false
+            if closing, error == nil { onClose() }
+        }
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let lines {
+                Text("Join \(device)\u{2019}s Vault?").font(.headline)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(lines, id: \.self) { line in
+                            Text(line).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 260)
+                Text("A backup of this Mac\u{2019}s vault is kept. If you cancel, \(device) still lists this Mac: remove it there.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Join Another Vault").font(.headline)
+                Text("On the other device, choose Devices, Add a Device, and copy its invitation as text. You see what will change before anything does.")
+                    .fixedSize(horizontal: false, vertical: true)
+                TextField("Invitation", text: $token, prompt: Text("mayid1.\u{2026}"))
+                    .labelsHidden()
+                    .font(.system(.body, design: .monospaced))
+                    .onSubmit(prepare)
+                    .disabled(busy)
+            }
+            if let error {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                if lines == nil {
+                    Button("Start Fresh Instead\u{2026}", action: onStartFresh).disabled(busy)
+                }
+                Spacer()
+                if busy { ProgressView().controlSize(.small) }
+                Button("Cancel", role: .cancel, action: onClose).keyboardShortcut(.cancelAction).disabled(busy)
+                if lines == nil {
+                    Button("Continue", action: prepare).keyboardShortcut(.defaultAction).disabled(trimmed.isEmpty || busy)
+                } else {
+                    Button("Join") { run(closing: true, onFinish) }.keyboardShortcut(.defaultAction).disabled(busy)
+                }
+            }
+            .padding(.top, 4)
+        }
+        .padding(20)
+        .frame(width: 460)
+    }
+}
+
 /// The recovery key, shown once.
 public struct RecoveryKeySheet: View {
     let key: String
@@ -161,6 +257,7 @@ public struct DevicesView: View {
     @State private var selection: String?
     @State private var showEnrolment = false
     @State private var confirmJoin = false
+    @State private var joining = false
     @State private var confirmRemove: DeviceInfo?
     @State private var confirmReplaceKey = false
     @State private var error: String?
@@ -190,6 +287,13 @@ public struct DevicesView: View {
             return device.thisDevice ? "Not open to other machines or devices yet" : "Has not said where it is yet"
         }
         return "At " + device.addresses.joined(separator: ", ")
+    }
+
+    /// What joining another vault does to the one here.
+    static func joinMessage(empty: Bool) -> String {
+        empty
+            ? "This Mac\u{2019}s empty vault is set aside, and Mayi restarts to show a code for your other device to scan."
+            : "This Mac stops using its vault, and Mayi restarts to show a code for your other device to scan. Your secrets here do not come along. The old vault file is kept, renamed, in Mayi\u{2019}s folder."
     }
 
     static func removeTitle(_ device: DeviceInfo) -> String {
@@ -242,6 +346,22 @@ public struct DevicesView: View {
                 }
                 .padding(.vertical, 4)
                 .tag(device.id)
+            }
+            if !model.vaultIsEmpty {
+                Section {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Join another vault")
+                            Text("Use the vault of another device, or reconnect after being removed. Your secrets come along.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        Button("Join Another Vault\u{2026}") { joining = true }
+                    }
+                    .padding(.vertical, 4)
+                }
             }
             if model.hasOtherDevices {
                 Section {
@@ -327,14 +447,30 @@ public struct DevicesView: View {
                 "The old key stops opening level 4 secrets, but it still opens the rest of the vault. Destroy it, or keep it as safe as the new one."
             )
         }
-        .confirmationDialog("Join another vault?", isPresented: $confirmJoin) {
-            Button("Restart and Join") {
-                error = model.setAsideEmptyVault()
-                if error == nil { model.onRestart?() }
+        .sheet(isPresented: $joining) {
+            JoinSheet(
+                lines: model.pendingJoin?.lines(), device: model.pendingJoin?.device() ?? "",
+                onPrepare: { await model.prepareJoin(token: $0) },
+                onFinish: { await model.finishJoin() },
+                onStartFresh: {
+                    joining = false
+                    confirmJoin = true
+                }
+            ) {
+                model.cancelJoin()
+                joining = false
+            }
+        }
+        .confirmationDialog(model.vaultIsEmpty ? "Join another vault?" : "Start fresh without your secrets?", isPresented: $confirmJoin) {
+            Button("Restart and Join", role: model.vaultIsEmpty ? nil : .destructive) {
+                Task {
+                    error = model.vaultIsEmpty ? model.setAsideEmptyVault() : await model.setAsideVault()
+                    if error == nil { model.onRestart?() }
+                }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This Mac\u{2019}s empty vault is set aside, and Mayi restarts to show a code for your other device to scan.")
+            Text(Self.joinMessage(empty: model.vaultIsEmpty))
         }
     }
 }
