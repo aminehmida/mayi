@@ -1468,6 +1468,26 @@ impl Vault {
         Ok(marks)
     }
 
+    /// Continues this device's activity numbering after `seen`, the newest
+    /// entry of it another device holds. A device that joined again starts
+    /// an empty log under its old id: numbered from 1, its new entries would
+    /// look like ones the others already have, and never reach them.
+    pub(crate) fn resume_log(&self, seen: u64) -> Result<()> {
+        let conn = self.conn();
+        let last: Option<u64> =
+            conn.query_row("SELECT seq FROM sqlite_sequence WHERE name = 'audit'", [], |r| r.get(0)).optional()?;
+        match last {
+            Some(last) if last >= seen => {}
+            Some(_) => {
+                conn.execute("UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'audit'", [seen])?;
+            }
+            None => {
+                conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('audit', ?1)", [seen])?;
+            }
+        }
+        Ok(())
+    }
+
     /// For sync: up to `limit` activity entries of `author` after `after`,
     /// oldest first, as (seq, ts_ms, sealed under the vault key).
     pub(crate) fn log_after(&self, author: &str, after: u64, limit: usize) -> Result<Vec<(u64, u64, Vec<u8>)>> {

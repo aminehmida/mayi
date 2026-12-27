@@ -15,7 +15,7 @@ use mayi_core::hardware::SoftwareKeys;
 use mayi_core::model::{Acl, Destination, Level, NewItem};
 use mayi_core::policy::Rules;
 use mayi_core::server::{join_vault, JoinCode, Server};
-use mayi_core::vault::Vault;
+use mayi_core::vault::{AuditEntry, Vault};
 use mayi_proto::noise::{self, PairingToken, MODE_PAIRING, MODE_SESSION};
 use mayi_proto::{read_frame, write_frame, Binding, ClientMsg, RefusalKind, RunRequest, ServerMsg};
 use zeroize::Zeroizing;
@@ -193,6 +193,57 @@ fn a_second_device_joins_syncs_and_serves_the_same_machines() {
     assert!(mac.server.broker().vault().remove_device(&phone_id).unwrap().is_some());
     let results = phone.server.sync_all().unwrap();
     assert_eq!(results[0].1.as_ref().unwrap_err(), "vault: not a device of this vault");
+}
+
+/// Two devices that removed each other get back together: one sets its copy
+/// of the vault aside and joins the other again, with the same keys.
+#[test]
+fn a_removed_device_joins_again_and_its_activity_still_arrives() {
+    let dir = tempfile::tempdir().unwrap();
+    let mac_vault =
+        Vault::create(&dir.path().join("mac.db"), Arc::new(SoftwareKeys::generate(|_| true)), "mac").unwrap();
+    mac_vault.put(item("L1", Level::Log)).unwrap();
+    mac_vault.put(item("L4", Level::Biometric)).unwrap();
+    let mac = serve(mac_vault);
+    let invite = || mac.server.start_enrolment(vec!["127.0.0.1".into()], mac.addr.port(), 60).unwrap();
+    let mac_vault = || mac.server.broker().vault();
+    let seen = |id: &str| mac_vault().digest().unwrap().get(&format!("log:{id}")).map_or(0, |e| e.stamp.version);
+
+    let entry = || {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+        AuditEntry { ts_ms: now.as_millis() as u64, ..Default::default() }
+    };
+
+    let keys = Arc::new(SoftwareKeys::generate(|_| true));
+    let path = dir.path().join("phone.db");
+    let phone = serve(join_vault(&path, keys.clone(), "phone", &invite()).unwrap());
+    let id = phone.server.broker().vault().device_id().to_string();
+    for _ in 0..3 {
+        phone.server.broker().vault().audit(&entry()).unwrap();
+    }
+    assert!(phone.server.sync_all().unwrap()[0].1.is_ok());
+    assert_eq!(seen(&id), 3);
+
+    mac_vault().remove_device(&id).unwrap();
+    let mac_id = mac_vault().device_id().to_string();
+    phone.server.broker().vault().remove_device(&mac_id).unwrap();
+
+    // With its vault in place it cannot join; set aside, it can.
+    assert!(join_vault(&path, keys.clone(), "phone", &invite()).is_err());
+    std::fs::rename(&path, dir.path().join("set-aside.db")).unwrap();
+    let again = join_vault(&path, keys, "phone", &invite()).unwrap();
+    assert_eq!(again.device_id(), id, "the same keys make the same device");
+    let l4 = again.meta("L4").unwrap();
+    assert_eq!(&**again.reveal(&[&l4], "p").unwrap()[0].get("value").unwrap(), "L4-value");
+    assert!(again.devices().unwrap().iter().all(|d| !d.removed));
+    assert!(mac_vault().devices().unwrap().iter().all(|d| !d.removed));
+
+    // Its first new entry follows those the Mac already has.
+    let again = serve(again);
+    again.server.broker().vault().audit(&entry()).unwrap();
+    assert!(again.server.sync_all().unwrap()[0].1.is_ok());
+    assert_eq!(seen(&id), 4);
+    assert!(mac.server.sync_all().unwrap()[0].1.is_ok(), "and the Mac reaches it");
 }
 
 fn names(vault: &Vault) -> Vec<String> {

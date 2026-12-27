@@ -325,6 +325,9 @@ pub fn sync_as_caller<R: Read, W: Write>(vault: &Vault, reader: &mut R, writer: 
         return Err(Error::Vault("unexpected reply while syncing".into()));
     };
     let changed = vault.apply(&records)?;
+    if let Some(seen) = entries.get(&key("log", vault.device_id())) {
+        vault.resume_log(seen.stamp.version)?;
+    }
     write_frame(writer, &DeviceMsg::Records { records: vault.newer_than(&entries)? })?;
     match expect(reader)? {
         DeviceMsg::Done => Ok(changed),
