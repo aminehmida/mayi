@@ -207,7 +207,7 @@ import Testing
         let model = AppModel(presence: presence)
         try model.start(
             keys: TestKeys(),
-            paths: MayiPaths(home: dir.appendingPathComponent("home"), socket: dir.appendingPathComponent("s.sock").path),
+            paths: MayiPaths(home: dir.appendingPathComponent("home"), socket: dir.appendingPathComponent("s.sock").path, port: 0),
             deviceName: "test")
         _ = model.saveSecret(name: "A", level: 2, values: ["value": "a"], allow: [], maxGrantSecs: 0)
         _ = model.saveSecret(name: "B", level: 3, values: ["value": "b"], allow: [], maxGrantSecs: 0)
