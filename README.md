@@ -137,6 +137,10 @@ apps/macos/build.sh test       # Swift tests, including end-to-end runs
 open apps/macos/build/Mayi.app
 ```
 
+This build is "Mayi Dev", with its own identifier, so that macOS does not give
+it the permissions of an installed Mayi. Both use the same vault: quit one
+before you open the other.
+
 Mayi appears as a key icon in the menu bar. Add secrets under "Secrets and
 Activity…", then from any terminal or agent:
 

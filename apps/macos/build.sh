@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds the Rust core, generates the Swift bindings, and assembles Mayi.app.
-#   ./build.sh          build build/Mayi.app
+#   ./build.sh          build build/Mayi.app, a development build ("Mayi Dev")
+#   ./build.sh release  build build/Mayi.app as it is released
 #   ./build.sh test     build, then run the Swift tests
 set -eu
 cd "$(dirname "$0")"
@@ -48,6 +49,14 @@ cp Info.plist "$app/Contents/Info.plist"
 # The full version (with -alpha.N), shown in the menu; Cargo.toml is the source.
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -1)
 /usr/libexec/PlistBuddy -c "Add :MayiVersion string $version" "$app/Contents/Info.plist"
+# macOS keeps the Local Network permission by bundle identifier, and for an
+# ad-hoc signed app ties it to one copy. Under the same identifier, a
+# development build would take it from the installed Mayi, which then cannot
+# reach the vault's other devices though Settings shows it as allowed.
+if [ "${1:-}" != "release" ]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier dev.mayi.Mayi.dev" \
+        -c "Set :CFBundleName Mayi Dev" "$app/Contents/Info.plist"
+fi
 cp Mayi.icns "$app/Contents/Resources/Mayi.icns"
 # Ad-hoc signature: enough to run locally, not to distribute. The hardened
 # runtime keeps other programs from loading their code into Mayi (with

@@ -227,9 +227,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Mayi starts at login unless the user turned that off: an agent's
     /// request after a restart should not fail because nobody opened it.
-    /// Only for the real vault, not a test run with its own home.
+    /// Only for the real vault, not a test run with its own home, and only
+    /// the released app, not a development build next to it.
     private func openAtLoginFirstTime(paths: MayiPaths) {
         guard ProcessInfo.processInfo.environment["MAYI_APP_HOME"] == nil,
+            Bundle.main.bundleIdentifier == "dev.mayi.Mayi",
             !UserDefaults.standard.bool(forKey: Self.loginItemDecided)
         else { return }
         try? SMAppService.mainApp.register()

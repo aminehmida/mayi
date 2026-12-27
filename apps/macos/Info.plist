@@ -18,6 +18,8 @@
     <string>15</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Mayi syncs your vault with your other devices, and lets them answer requests, over your local network.</string>
     <key>LSUIElement</key>
     <true/>
 </dict>
